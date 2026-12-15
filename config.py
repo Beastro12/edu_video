@@ -246,6 +246,11 @@ RETRY_JITTER_S = 1.0
 RETRY_MAX_S = 30.0
 GOOGLE_TIMEOUT_S = 120        # per HTTP request to Google (the SDK has none by default)
 BUILD_DIR = str(PROJECT_DIR / "build")
+# Contract fixtures (P3-10): with RECORD_LIVE=1 every provider response is saved, redacted, under
+# BUILD_DIR/RECORDED_DIR/<provider>/ (so build/recorded/, git-ignored). Off unless asked; conftest turns
+# it off for every offline test, so an exported RECORD_LIVE=1 cannot change `make check`.
+RECORD_LIVE = os.getenv("RECORD_LIVE") == "1"
+RECORDED_DIR = "recorded"
 
 # --- Preflight (scripts/preflight.py, P3-6) -----------------------------------------
 PREFLIGHT_TIMEOUT_S = 10      # per request of a free probe; the probes never retry (D11 is for the real run)

@@ -5,6 +5,7 @@ import requests
 
 import config
 import ledger
+import recorder
 import retries
 from utils import atomic_output, content_key, output_lock, redact
 
@@ -50,6 +51,7 @@ def _buy(text: str, out: Path, cost: float) -> Path:
                      "Content-Type": "application/json"},
             json={"text": text, "model_id": config.TTS_MODEL, "voice_settings": voice_settings()},
             timeout=120,
+            **recorder.requests_kwargs("elevenlabs"),  # {} unless RECORD_LIVE=1 (P3-10)
         )
         if r.status_code in retries.TRANSIENT_STATUS:
             # redact() before the cut: a key that straddles it would no longer be whole, and would print

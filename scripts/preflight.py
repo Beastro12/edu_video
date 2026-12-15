@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 import ledger  # noqa: E402
+import recorder  # noqa: E402
 from agents import google_client, image_agent, llm, voice  # noqa: E402
 from utils import duration, log, redact  # noqa: E402
 
@@ -107,9 +108,9 @@ def check_hosts(report: Report) -> None:
 # --- Claude ---------------------------------------------------------------------
 
 def _anthropic_client():
-    """No retries and a short timeout: a probe that fails should fail now (D11)."""
-    import anthropic
-    return anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=0, timeout=config.PREFLIGHT_TIMEOUT_S)
+    """No retries and a short timeout: a probe that fails should fail now (D11). Built by llm.make_client,
+    the one place that adds the recorder's hooks (P3-10)."""
+    return llm.make_client(max_retries=0, timeout=config.PREFLIGHT_TIMEOUT_S)
 
 
 def check_claude(report: Report) -> None:
@@ -148,7 +149,7 @@ def check_claude(report: Report) -> None:
 
 def _eleven_get(path: str):
     return requests.get(ELEVENLABS + path, headers={"xi-api-key": config.ELEVENLABS_API_KEY},
-                        timeout=config.PREFLIGHT_TIMEOUT_S)
+                        timeout=config.PREFLIGHT_TIMEOUT_S, **recorder.requests_kwargs("elevenlabs"))
 
 
 def _eleven_fields(r) -> tuple[str, str, str]:

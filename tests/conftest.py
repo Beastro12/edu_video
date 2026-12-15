@@ -17,11 +17,14 @@ sys.path.insert(0, str(ROOT))
 import anthropic.resources.messages  # noqa: E402
 import anthropic.resources.models  # noqa: E402
 import google.genai  # noqa: E402
+import requests  # noqa: E402
 
 # Saved before the guard below replaces them, for tests that run the real SDKs against a
 # mock HTTP transport (see `real_anthropic`, `real_google`).
 _REAL_ANTHROPIC_CREATE = anthropic.resources.messages.Messages.create
+_REAL_ANTHROPIC_RETRIEVE = anthropic.resources.models.Models.retrieve
 _REAL_GENAI_CLIENT = google.genai.Client
+_REAL_REQUESTS = (requests.Session.request, requests.post)
 
 
 PHOTO_CUE_TYPES = ("still", "ai_video")  # a manim description is a diagram, not a photo
@@ -118,8 +121,6 @@ def offline(request, monkeypatch, tmp_path):
     and fails loudly if it reaches a paid API it didn't mock."""
     if any(request.node.get_closest_marker(m) for m in ("live", "live_veo", "live_voice")):
         return
-    import requests
-
     import config
     import ledger
 
@@ -132,11 +133,35 @@ def offline(request, monkeypatch, tmp_path):
 
     monkeypatch.setattr(config, "BUILD_DIR", str(tmp_path / "build"))
     monkeypatch.setattr(config, "STYLE", "calm")  # VISUAL_STYLE in .env must not change what a test sees
+    monkeypatch.setattr(config, "RECORD_LIVE", False)  # an exported RECORD_LIVE=1 must not change `make check` (P3-10)
     monkeypatch.setattr(requests.Session, "request", blocked)  # requests.post and friends
     monkeypatch.setattr(requests, "post", blocked)
     monkeypatch.setattr(anthropic.resources.messages.Messages, "create", blocked)  # any client
     monkeypatch.setattr(anthropic.resources.models.Models, "retrieve", blocked)
     monkeypatch.setattr(google.genai, "Client", blocked)
+
+
+class SocketOpened(BaseException):
+    """Not an Exception: no retry loop or fallback may swallow it."""
+
+
+@pytest.fixture
+def no_network(monkeypatch):
+    """For tests that fake an HTTP stack below its SDK (tests/netfakes.py): a socket opened anywhere, even
+    inside code that swallows errors, fails the test (D30)."""
+    import socket
+
+    opened = []
+
+    def no_connect(self, address):
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            opened.append(address)
+            raise SocketOpened(address)
+
+    monkeypatch.setattr(socket.socket, "connect", no_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: no_connect(self, address))
+    yield opened
+    assert opened == [], "the test opened a network connection"
 
 
 @pytest.fixture
@@ -154,9 +179,23 @@ def real_anthropic(monkeypatch):
 
 
 @pytest.fixture
+def real_anthropic_models(monkeypatch):
+    """Same, for `client.models.retrieve` (a GET: preflight's model check, and the contract replay)."""
+    monkeypatch.setattr(anthropic.resources.models.Models, "retrieve", _REAL_ANTHROPIC_RETRIEVE)
+
+
+@pytest.fixture
 def real_google(monkeypatch):
     """Same, for the Google GenAI SDK only."""
     monkeypatch.setattr(google.genai, "Client", _REAL_GENAI_CLIENT)
+
+
+@pytest.fixture
+def real_requests(monkeypatch):
+    """Same, for `requests` (ElevenLabs): the guard on Session.request and requests.post is lifted, so a
+    test can fake it below, at `requests.adapters.HTTPAdapter.send`."""
+    monkeypatch.setattr(requests.Session, "request", _REAL_REQUESTS[0])
+    monkeypatch.setattr(requests, "post", _REAL_REQUESTS[1])
 
 
 SPEECH_S = [4.0, 5.5, 3.0, 6.0, 4.5, 5.0]  # six scenes: long enough to see ducking past the fades
