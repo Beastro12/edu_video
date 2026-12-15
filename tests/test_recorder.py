@@ -4,10 +4,14 @@ The real SDKs run (anthropic on httpx2, google-genai on httpx, ElevenLabs on req
 BELOW them, where the request would leave the process (D30), under a socket guard: the hooks fire exactly as
 they would live. Nothing is paid and nothing leaves the machine."""
 import base64
+import datetime
 import hashlib
+import itertools
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -222,6 +226,18 @@ def test_a_secret_with_whitespace_is_found_without_it(rec, monkeypatch):
     assert_no_secret_anywhere(rec)
 
 
+def test_a_key_with_characters_that_urls_and_json_spell_differently_is_found_in_every_spelling(rec, monkeypatch):
+    awkward = 'AIza/Sy+Hn6:Ke1 Ys9=Xo3"Lp8\\q'
+    monkeypatch.setattr(config, "GOOGLE_API_KEY", awkward)
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={
+        "plain": awkward, "quoted": quote(awkward, safe=""), "path_quoted": quote(awkward), "form": quote_plus(awkward),
+        "b64": b64(awkward), "text": f"the key {awkward} is wrong"}))
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    [path] = files(rec)
+    assert leaks(path.read_bytes(), awkward) == [] and json.loads(path.read_text())["response"]["plain"] == "<redacted>"
+    assert awkward not in path.read_text() and json.dumps(awkward)[1:-1] not in path.read_text()
+
+
 def test_a_secret_in_the_raw_body_blanks_the_stubs_head_and_nothing_leaks(rec, monkeypatch):
     fake_httpx(monkeypatch, lambda request: httpx.Response(200, content=b"ID3" + GOOGLE_KEY.encode() + b"\0" * 100,
                                                           headers={"content-type": "audio/mpeg"}))
@@ -424,6 +440,67 @@ def test_a_body_that_cannot_be_read_on_the_requests_stack_still_raises_to_the_ca
     with pytest.raises(requests.ConnectionError):
         requests.get("https://api.elevenlabs.io/v1/x", **recorder.requests_kwargs("elevenlabs"))
     assert files(rec) == []
+
+
+# --- Ctrl-C at each blocking point the recorder adds (the body read, the save) -------------------------------
+
+class CtrlCWhileReading(httpx.SyncByteStream):
+    def __iter__(self):
+        signal.raise_signal(signal.SIGINT)
+        yield b""
+
+
+def test_a_ctrl_c_while_the_hook_reads_the_body_reaches_the_caller_and_saves_nothing(rec, monkeypatch):
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, stream=CtrlCWhileReading()))
+    client = httpx.Client(event_hooks=recorder.httpx_hooks("google"))
+    with pytest.raises(KeyboardInterrupt):
+        client.get("https://generativelanguage.googleapis.com/v1/x")
+    assert files(rec) == []
+
+
+def test_a_ctrl_c_while_the_google_sdk_reads_a_body_is_not_retried(rec, monkeypatch):
+    seen = []
+    fake_httpx(monkeypatch, lambda request: seen.append(1) or httpx.Response(200, stream=CtrlCWhileReading()))
+    with pytest.raises(KeyboardInterrupt):
+        gemini()
+    assert seen == [1]
+
+
+@pytest.mark.parametrize("stack", ["httpx", "requests"])
+def test_a_ctrl_c_while_the_hook_saves_is_not_swallowed_as_a_failed_save(providers, tmp_path, monkeypatch, capsys, stack):
+    monkeypatch.setattr(recorder, "_body", lambda *a, **k: signal.raise_signal(signal.SIGINT))
+    with pytest.raises(KeyboardInterrupt):
+        gemini() if stack == "httpx" else eleven("A calm line.", tmp_path)
+    assert "could not save" not in capsys.readouterr().out
+
+
+# --- the same build, again: reruns add files, a second process has names of its own --------------------------
+
+def test_every_call_adds_a_file_and_a_deleted_folder_is_made_again(rec, monkeypatch):
+    fake_httpx(monkeypatch, google_provider)
+    client = httpx.Client(event_hooks=recorder.httpx_hooks("google"))
+    for _ in range(2):
+        client.get("https://generativelanguage.googleapis.com/v1/x")
+    assert len(files(rec)) == 2, "a rerun adds, it never overwrites"
+    shutil.rmtree(rec)
+    client.get("https://generativelanguage.googleapis.com/v1/x")
+    assert len(files(rec)) == 1
+
+
+def test_a_second_process_recording_into_the_same_build_in_the_same_second_makes_files_of_its_own(rec, monkeypatch):
+    class Frozen(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.datetime(2026, 11, 1, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(recorder, "datetime", Frozen)
+    fake_httpx(monkeypatch, google_provider)
+    client = httpx.Client(event_hooks=recorder.httpx_hooks("google"))
+    for pid in (1111, 2222):  # each process counts from 1 again
+        monkeypatch.setattr(os, "getpid", lambda pid=pid: pid)
+        monkeypatch.setattr(recorder, "_counter", itertools.count(1))
+        client.get("https://generativelanguage.googleapis.com/v1/x")
+    assert [p.name for p in files(rec)] == ["20261101T120000-1111-00001-GET-v1-x.json", "20261101T120000-2222-00001-GET-v1-x.json"]
 
 
 # --- the Veo job: a write failure in the hook, and a redirecting download -----------------------------

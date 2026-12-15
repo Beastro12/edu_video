@@ -351,8 +351,15 @@ def test_elevenlabs_preflight_fixture_is_parsed_by_its_check(record, real_reques
     lines = {ln.split(": ", 1)[0].split(" ", 1)[1]: ln for ln in capsys.readouterr().out.splitlines()}
     line = lines[CHECK_NAMES[kind]]
     status, _, detail = line.partition(" ")[0], None, line.split(": ", 1)[1]
-    if record["status"] == 200:
-        assert status in ("PASS", "WARN") or "is not listed" in detail, line  # a real answer, read without a crash
+    body = record["response"]
+    if record["status"] == 200 and kind == "subscription":  # the plan named in the answer is the plan reported
+        tier = body.get("tier")
+        assert status == ("WARN" if not tier or str(tier).lower().startswith("free") else "PASS"), line
+        assert not tier or str(tier) in detail, line
+    elif record["status"] == 200 and kind == "voice":
+        assert status == "PASS" and f"{body.get('name', '?')!r}" in detail, line
+    elif record["status"] == 200:  # the models list: our model is listed, or the answer is read and says it is not
+        assert status == "PASS" or "is not listed" in detail, line
         assert "unexpected answer" not in detail, line
     else:
         assert status == "FAIL" and (str(record["status"]) in detail or "lacks" in detail or "not found" in detail), line
