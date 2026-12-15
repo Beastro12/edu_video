@@ -3,8 +3,28 @@ import json
 import math
 from pathlib import Path
 
-from manim import (DOWN, LEFT, ORIGIN, RIGHT, UP, Axes, Circle, Create, DashedLine, Dot, FadeIn, FadeOut,
-                   Line, Rectangle, Scene, Text, Transform, VGroup, VMobject, Write, config, rate_functions)
+from manim import (
+    DOWN,
+    LEFT,
+    RIGHT,
+    UP,
+    Axes,
+    Circle,
+    Create,
+    DashedLine,
+    Dot,
+    FadeIn,
+    FadeOut,
+    Line,
+    Rectangle,
+    Scene,
+    Text,
+    Transform,
+    VGroup,
+    VMobject,
+    config,
+    rate_functions,
+)
 
 HERE = Path(__file__).parent
 DATA = json.loads((HERE / "data.json").read_text())
@@ -48,13 +68,13 @@ def axes(x_range, y_range, w=11, h=5.6, log_y=False):
 
 def poly(ax, xs, ys, color, width=4):
     m = VMobject(stroke_color=color, stroke_width=width)
-    m.set_points_as_corners([ax.c2p(x, y) for x, y in zip(xs, ys)])
+    m.set_points_as_corners([ax.c2p(x, y) for x, y in zip(xs, ys, strict=False)])
     return m
 
 
 def stairs(ax, xs, ys, color, width=4):
     pts = []
-    for i, (x, y) in enumerate(zip(xs, ys)):
+    for i, (x, y) in enumerate(zip(xs, ys, strict=False)):
         if i:
             pts.append(ax.c2p(x, ys[i - 1]))
         pts.append(ax.c2p(x, y))
@@ -74,7 +94,7 @@ class S1(Timed):
         cells = VGroup(*[T(str(n), 30, DIM) for n in range(1, 61)]).arrange_in_grid(6, 10, buff=(0.55, 0.35))
         cells.next_to(sub, DOWN, buff=0.6)
         self.p(FadeIn(cells, lag_ratio=0.02), t=2.0)
-        lit = [c for n, c in zip(range(1, 61), cells) if n in primes]
+        lit = [c for n, c in zip(range(1, 61), cells, strict=False) if n in primes]
         for c in lit[:6]:  # two, three, five, seven, eleven, thirteen, as they are read
             self.p(c.animate.set_color(AMBER).scale(1.25), t=0.55)
         self.p(*[c.animate.set_color(AMBER).scale(1.25) for c in lit[6:]], t=2.0, lag_ratio=0.15)
@@ -150,7 +170,7 @@ class S4(Timed):
 
     def construct(self):
         strip, edges, line, dots, at = zero_map()
-        grp = VGroup(strip, edges, line, dots).shift(LEFT * 4.3)
+        VGroup(strip, edges, line, dots).shift(LEFT * 4.3)
         hl = T("height: how fast its wave wiggles", 26, INK).move_to(UP * 2.9 + LEFT * 1.4, aligned_edge=LEFT)
         lr = T("left–right: how fast its wave grows", 26, INK).next_to(hl, DOWN, aligned_edge=LEFT)
         self.p(FadeIn(strip), Create(edges), t=1.5)
@@ -251,7 +271,7 @@ class S7(Timed):
         s = DATA["spacing"]
         ax = axes([0, 3, 0.5], [0, 1.1, 0.25], w=6.5, h=3.4).to_corner(DOWN + RIGHT, buff=0.6)
         bars = VGroup()
-        for h, a, b in zip(s["h"], s["edges"][:-1], s["edges"][1:]):
+        for h, a, b in zip(s["h"], s["edges"][:-1], s["edges"][1:], strict=False):
             r = Rectangle(width=(ax.c2p(b, 0) - ax.c2p(a, 0))[0] * 0.92, height=max((ax.c2p(0, h) - ax.c2p(0, 0))[1], 0.001),
                           stroke_width=0, fill_color=AMBER, fill_opacity=0.85)
             r.move_to(ax.c2p((a + b) / 2, 0), aligned_edge=DOWN)

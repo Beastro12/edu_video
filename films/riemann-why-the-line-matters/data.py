@@ -1,11 +1,18 @@
-import json, math, numpy as np, mpmath as mp
+import json
+import math
+
+import mpmath as mp
+import numpy as np
+
 mp.mp.dps = 20
 out = {}
 # primes and counts
 N = 1_000_000
-sieve = np.ones(N + 1, bool); sieve[:2] = False
+sieve = np.ones(N + 1, bool)
+sieve[:2] = False
 for i in range(2, int(N**0.5) + 1):
-    if sieve[i]: sieve[i*i::i] = False
+    if sieve[i]:
+        sieve[i*i::i] = False
 pi = np.cumsum(sieve)
 out["primes100"] = [int(p) for p in np.nonzero(sieve[:110])[0]]
 xs = list(range(2, 101))
@@ -25,7 +32,9 @@ def psi(x):
     for p in range(2, int(x) + 1):
         if sieve[p]:
             q = p
-            while q <= x: s += math.log(p); q *= p
+            while q <= x:
+                s += math.log(p)
+                q *= p
     return s
 out["psi"] = {"x": xg.tolist(), "true": [psi(x) for x in xg]}
 for K in (0, 1, 3, 10, 30, 100, 300):
@@ -46,7 +55,8 @@ out["coin"] = {"n": (idx + 1).tolist(), "dev": walk[idx].tolist(), "final": floa
 # unfolded zero spacings
 t = np.array(gam)
 unf = t / (2 * math.pi) * np.log(t / (2 * math.pi * math.e))
-s = np.diff(unf); s /= s.mean()
+s = np.diff(unf)
+s /= s.mean()
 h, edges = np.histogram(s, bins=24, range=(0, 3), density=True)
 out["spacing"] = {"h": h.tolist(), "edges": edges.tolist()}
 json.dump(out, open("data.json", "w"))

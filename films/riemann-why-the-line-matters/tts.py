@@ -1,5 +1,9 @@
-import json, sys, soundfile as sf
+import json
+import sys
+
+import soundfile as sf
 from kokoro_onnx import Kokoro
+
 k = Kokoro("kokoro.onnx", "voices.bin")
 voice, speed = sys.argv[1], float(sys.argv[2])
 out = {}
