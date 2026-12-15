@@ -7,12 +7,20 @@ import anthropic
 
 import config
 import ledger
+import recorder
 
 
 def make_client(**kwargs) -> anthropic.Anthropic:
     # The SDK retries 408/409/429/5xx and timeouts with jittered exponential backoff and
     # honours retry-after; other errors raise at once.
-    return anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=config.MAX_RETRIES, **kwargs)
+    # Recording (P3-10): only when RECORD_LIVE is on and the caller gave no http_client of its own. A
+    # DefaultHttpxClient keeps the SDK's own timeouts, limits and redirects; with recording off the
+    # arguments are exactly the two below.
+    recording = {}
+    if config.RECORD_LIVE and "http_client" not in kwargs:
+        recording = {"http_client": anthropic.DefaultHttpxClient(event_hooks=recorder.httpx_hooks("anthropic"))}
+    return anthropic.Anthropic(**{"api_key": config.ANTHROPIC_API_KEY, "max_retries": config.MAX_RETRIES,
+                                  **recording, **kwargs})
 
 
 _client = make_client()

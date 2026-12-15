@@ -58,9 +58,11 @@ chapters and a readable `script.md` are in `topics/ai-global-workspace/`.
    set them as environment variables instead, and allow `api.elevenlabs.io`.
 2. **Check the keys and model names once, for about €0.10–0.50:**
    ```bash
-   python scripts/preflight.py --image --tts-sample   # hosts, models, FFmpeg, disk; one picture and one line (≈ €0.08)
-   make smoke
+   RECORD_LIVE=1 python scripts/preflight.py --image --tts-sample   # hosts, models, FFmpeg, disk; one picture and one line (≈ €0.08)
+   RECORD_LIVE=1 make smoke
    ```
+   `RECORD_LIVE=1` costs nothing: it saves what each provider answered, redacted, in `build/recorded/`
+   (see "Contract fixtures"). Set it on the FIRST run of each: a second smoke buys everything again.
 3. **See what the film will cost.** This calls nothing and writes nothing:
    ```bash
    python pipeline.py "Do AIs already process information in a way that gives rise to consciousness?" \
@@ -120,6 +122,29 @@ python pipeline.py "A paper from last month" --brief topics/<name>/brief.md
 # VISUAL_STYLE in .env sets the default (calm).
 python pipeline.py "What happens inside a neutron star" --style flat
 ```
+
+### Contract fixtures
+
+Every provider is faked offline, and a fake is our reading of the docs. `RECORD_LIVE=1` saves the real answers
+so the offline tests can replay them through the real parsing code (`tests/test_contract.py`).
+
+- **What gets recorded** (one JSON file per response, under `build/recorded/<provider>/`, named by time, process,
+  a counter and the path):
+  - `RECORD_LIVE=1 make smoke`: Claude (the writer, the critic and the still critic), the ElevenLabs
+    narrations (200s) and the Gemini images.
+  - `RECORD_LIVE=1 python scripts/preflight.py`: the model GETs and the 16-token call of Claude, the model GETs of Google, and ElevenLabs' models,
+    voice and subscription answers, including their error bodies.
+  - Veo (start, polls, download) only through a paid Veo run that you make anyway. Never run one just for
+    fixtures: a clip costs about €3.
+- **What is removed:** every request header; every response header except a few (content type, request id,
+  retry-after, rate limits); every URL query value except `alt` and `output_format`; your voice id; every
+  configured key, in plain, URL-encoded and base64 form. A binary body (audio, an image, a long base64 string)
+  becomes a stub: its hash, length and first 32 bytes.
+- **Make fixtures:** copy the files you want from `build/recorded/<provider>/` into
+  `tests/fixtures/live/<provider>/`, and read each one before you commit it. `build/` is git-ignored, so
+  recordings are never committed by accident. `pytest tests/test_contract.py -rs` shows what was replayed and
+  what still skips.
+- `make check` ignores `RECORD_LIVE`: the offline tests never record.
 
 ### Research briefs
 
