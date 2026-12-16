@@ -785,3 +785,18 @@ def test_row_13_the_pilot_names_what_is_wrong_with_each_file(pilot, capsys):
             else:
                 path.unlink()
             path.write_text(BRIEF if which == "B" else brief_key(BRIEF))
+
+
+def test_a_stamped_build_whose_brief_md_is_not_that_brief_is_refused_early_before_a_script_exists(
+        tmp_path, monkeypatch, calls, build, capsys):
+    """Assumed (fix 1): S = K but brief.md says something else (a hand edit), no script yet: the run would otherwise stamp
+    "none" and drop the brief. With a script the old refusal in `_brief_conflict` applies."""
+    briefed(tmp_path, monkeypatch)
+    drop_script(build)
+    (build / "brief.md").write_text(OTHER_BRIEF)
+    before, n = snapshot(build), len(calls)
+
+    message = usage_error(capsys, "--script-only", monkeypatch=monkeypatch)
+
+    assert f"stamped with a brief (key {brief_key(BRIEF)}), but its brief.md is not that brief" in message
+    assert snapshot(build) == before and len(calls) == n
