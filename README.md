@@ -137,11 +137,14 @@ so the offline tests can replay them through the real parsing code (`tests/test_
   - Veo (start, polls, download) only through a paid Veo run that you make anyway. Never run one just for
     fixtures: a clip costs about €3.
 - **What is removed:** every request header; every response header except a few (content type, request id,
-  retry-after, rate limits); every URL query value except `alt` and `output_format`; your voice id; every
+  retry-after, rate limits); every URL query value except `alt` and `output_format`; the path of any host that is not the provider's API (a
+  redirect to a signed download); your voice id; every
   configured key, in plain, URL-encoded and base64 form. A binary body (audio, an image, a long base64 string)
   becomes a stub: its hash, length and first 32 bytes.
-- **Make fixtures:** copy the files you want from `build/recorded/<provider>/` into
-  `tests/fixtures/live/<provider>/`, and read each one before you commit it. `build/` is git-ignored, so
+- **Make fixtures:** copy the `*.json` files you want from `build/recorded/<provider>/` into
+  `tests/fixtures/live/<provider>/` (a `*.partial-*` file is a write that was killed: never copy it, the
+  contract tests ignore it), and read each one before you commit it. A recording is never overwritten: a
+  rerun, even a restarted one, only adds files. `build/` is git-ignored, so
   recordings are never committed by accident. `pytest tests/test_contract.py -rs` shows what was replayed and
   what still skips.
 - `make check` ignores `RECORD_LIVE`: the offline tests never record.

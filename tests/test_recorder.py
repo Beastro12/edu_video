@@ -202,10 +202,29 @@ def test_the_voice_id_is_in_neither_a_path_nor_a_file_name(providers, tmp_path):
 
 
 def test_a_url_keeps_only_allowlisted_query_names_values_and_drops_the_rest():
-    url = "https://api.x.com:8443/v1/a?key=K1&alt=media&output_format=mp3_44100_128&foo=bar&x"
-    assert recorder.redact_url(url, "google") == ("https://api.x.com/v1/a?key=<redacted>&alt=media&"
+    host = "generativelanguage.googleapis.com"
+    url = f"https://{host}:8443/v1/a?key=K1&alt=media&output_format=mp3_44100_128&foo=bar&x"
+    assert recorder.redact_url(url, "google") == (f"https://{host}/v1/a?key=<redacted>&alt=media&"
                                                   "output_format=mp3_44100_128&foo=<redacted>&x=<redacted>")
-    assert recorder.redact_url("https://u:p@h.com/p", "google") == "https://h.com/p", "no userinfo"
+    assert recorder.redact_url(f"https://u:p@{host}/p", "google") == f"https://{host}/p", "no userinfo"
+
+
+def test_a_host_that_is_not_the_providers_api_keeps_no_path_and_its_file_name_says_so(rec, monkeypatch):
+    """A redirect to a signed download URL can carry a token in its path (S4)."""
+    assert recorder.redact_url("https://storage.example.com/dl/TOKEN123/clip.mp4?sig=S", "google") == (
+        "https://storage.example.com/<redacted>?sig=<redacted>")
+    assert recorder.redact_url("https://api.elevenlabs.io/v1/models", "google") == "https://api.elevenlabs.io/<redacted>"
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={}))
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://storage.example.com/dl/TOKEN123/clip.mp4")
+    [path] = files(rec)
+    assert path.name.endswith("-GET-redacted.json") and "TOKEN123" not in path.name
+    assert "TOKEN123" not in path.read_text() and json.loads(path.read_text())["url"] == "https://storage.example.com/<redacted>"
+
+
+def test_an_unknown_provider_is_refused_by_both_hook_factories():
+    for factory in (recorder.httpx_hooks, recorder.requests_kwargs):
+        with pytest.raises(ValueError, match="unknown provider"):
+            factory("openai")
 
 
 def test_the_base64_spellings_cover_every_alignment_and_both_alphabets():
@@ -500,7 +519,106 @@ def test_a_second_process_recording_into_the_same_build_in_the_same_second_makes
         monkeypatch.setattr(os, "getpid", lambda pid=pid: pid)
         monkeypatch.setattr(recorder, "_counter", itertools.count(1))
         client.get("https://generativelanguage.googleapis.com/v1/x")
-    assert [p.name for p in files(rec)] == ["20261101T120000-1111-00001-GET-v1-x.json", "20261101T120000-2222-00001-GET-v1-x.json"]
+    assert [p.name for p in files(rec)] == [f"20261101T120000-1111-00001-{recorder._TOKEN}-GET-v1-x.json",
+                                            f"20261101T120000-2222-00001-{recorder._TOKEN}-GET-v1-x.json"]
+
+
+# --- the write: never a replace, a temp that is no recording, a name that is free (A1, A2, E2, E6) -----------
+
+def test_a_recording_is_written_without_os_replace_and_leaves_no_temp_file(rec, monkeypatch):
+    monkeypatch.setattr(os, "replace", lambda *a, **k: pytest.fail("a recording must never be os.replace()d into place"))
+    fake_httpx(monkeypatch, google_provider)
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    assert [p.name for p in (rec / "google").iterdir()] == [files(rec)[0].name]
+
+
+def test_the_temp_name_of_a_write_does_not_end_in_json(rec, monkeypatch):
+    seen = []
+    real_link = os.link
+    monkeypatch.setattr(os, "link", lambda src, dst, **kw: seen.append(Path(src).name) or real_link(src, dst, **kw))
+    fake_httpx(monkeypatch, google_provider)
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    [temp] = seen
+    assert ".json.partial-" in temp and not temp.endswith(".json") and temp.startswith(files(rec)[0].name)
+
+
+def test_a_taken_name_gets_the_next_counter_and_five_taken_names_are_one_failure_line(rec, monkeypatch, capsys):
+    fake_httpx(monkeypatch, google_provider)
+    client = httpx.Client(event_hooks=recorder.httpx_hooks("google"))
+    links = []
+
+    def always_taken(src, dst, **kw):
+        links.append(Path(dst).name)
+        raise FileExistsError(dst)
+
+    monkeypatch.setattr(os, "link", always_taken)
+    client.get("https://generativelanguage.googleapis.com/v1/x")
+    assert len(links) == recorder.ATTEMPTS == 5 and len({n.split("-")[2] for n in links}) == 5, "a new counter each time"
+    assert LINE.findall(capsys.readouterr().out) == [("google", "FileExistsError")]
+    assert list(rec.rglob("*")) == [rec / "google"] and files(rec) == [], "nothing saved, no temp file left"
+
+
+def test_a_disk_without_hard_links_is_one_failure_line_nothing_written_and_no_fallback(rec, monkeypatch, capsys):
+    def no_links(src, dst, **kw):
+        raise OSError(95, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", no_links)
+    monkeypatch.setattr(os, "replace", lambda *a, **k: pytest.fail("no os.replace fallback"))
+    fake_httpx(monkeypatch, google_provider)
+    assert gemini().parts, "the call goes on"
+    assert LINE.findall(capsys.readouterr().out) == [("google", "OSError")]
+    assert files(rec) == [] and list((rec / "google").iterdir()) == []
+
+
+# --- S1 / E5: a secret spread over line breaks is a refusal ---------------------------------------------------
+
+@pytest.mark.parametrize("wrap", ["\n", "\r\n"])
+def test_a_secret_in_mime_wrapped_base64_is_not_saved_and_the_call_goes_on(rec, monkeypatch, capsys, wrap):
+    encoded = b64(GOOGLE_KEY)
+    wrapped = encoded[:9] + wrap + encoded[9:]
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={"wrapped": wrapped, "name": "m"}))
+    response = httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    assert response.json()["name"] == "m"
+    assert LINE.findall(capsys.readouterr().out) == [("google", "ValueError")] and files(rec) == []
+
+
+def test_ordinary_text_with_line_breaks_is_saved(rec, monkeypatch):
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={"text": "line one\r\nline two\nline three"}))
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    assert saved(rec, "google")[0]["response"]["text"] == "line one\r\nline two\nline three"
+
+
+# --- test gaps the review found (S2) -----------------------------------------------------------------------------
+
+def test_a_secret_that_starts_at_byte_20_of_a_decoded_blob_blanks_the_stubs_head(rec, monkeypatch):
+    blob = bytes(range(20)) + GOOGLE_KEY.encode() + os.urandom(600)  # the key is inside the first 32 bytes' reach
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={"data": base64.b64encode(blob).decode()}))
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get("https://generativelanguage.googleapis.com/v1/x")
+    [record] = saved(rec, "google")
+    stub = record["response"]["data"]["__binary__"]
+    assert stub["head_b64"] == "" and stub["head_blanked"] is True and stub["length"] == len(blob)
+    assert_no_secret_anywhere(rec)
+
+
+def test_a_key_in_a_google_path_segment_is_in_neither_the_url_nor_the_file_name(rec, monkeypatch):
+    fake_httpx(monkeypatch, lambda request: httpx.Response(200, json={}))
+    httpx.Client(event_hooks=recorder.httpx_hooks("google")).get(f"https://generativelanguage.googleapis.com/v1beta/{GOOGLE_KEY}/x")
+    [path] = files(rec)
+    assert json.loads(path.read_text())["url"] == "https://generativelanguage.googleapis.com/v1beta/<redacted>/x"
+    assert path.name.endswith("-GET-v1beta-redacted-x.json")
+    assert_no_secret_anywhere(rec)
+
+
+def test_the_anthropic_client_made_for_recording_is_the_sdks_own_default_client(monkeypatch):
+    """`DefaultHttpxClient` keeps the SDK's redirects, timeout and connection limits; a plain httpx client would not."""
+    plain = llm.make_client()._client
+    monkeypatch.setattr(config, "RECORD_LIVE", True)
+    hooked = llm.make_client()._client
+    assert isinstance(hooked, anthropic.DefaultHttpxClient) and hooked is not plain
+    assert hooked.follow_redirects is True and hooked.timeout == plain.timeout
+    for name in ("_max_connections", "_max_keepalive_connections"):
+        assert getattr(hooked._transport._pool, name) == getattr(plain._transport._pool, name)
+    assert len(hooked.event_hooks["response"]) == 1 and plain.event_hooks["response"] == []
 
 
 # --- the Veo job: a write failure in the hook, and a redirecting download -----------------------------
@@ -559,6 +677,8 @@ def test_a_redirecting_veo_download_works_with_recording_on_and_both_answers_are
     assert [r["status"] for r in records] == [200, 200, 302, 200]
     assert records[2]["response"] is None and records[3]["response"]["__binary__"]["length"] == len(b"mp4bytes")
     assert "SIGNED" not in "".join(p.read_text() for p in files(rec)), "the signed redirect URL is not kept (no location header)"
+    assert records[3]["url"] == "https://storage.example.com/<redacted>?sig=<redacted>", "the redirect target keeps no path (S4)"
+    assert files(rec)[3].name.endswith("-GET-redacted.json")
 
 
 def test_the_google_client_keeps_the_sdks_own_httpx_client_when_recording(monkeypatch, real_google):
@@ -588,6 +708,8 @@ def test_a_client_the_caller_gives_is_left_alone_even_when_recording(monkeypatch
 def test_with_recording_off_nothing_is_written_and_the_client_factories_get_the_base_arguments(
         monkeypatch, tmp_path, no_network, real_anthropic, real_google, real_requests):
     monkeypatch.setattr(config, "RECORD_LIVE", False)
+    for name in ("ANTHROPIC_API_KEY", "GOOGLE_API_KEY"):  # dummies: a failing assert would print what it compares
+        monkeypatch.setattr(config, name, SECRETS[name])
     seen = {}
 
     def capture(key):
@@ -686,8 +808,10 @@ def test_the_file_name_is_a_utc_stamp_pid_counter_method_and_a_slug_of_the_redac
     claude()
     gemini()
     names = [p.name for p in files(providers)]
-    assert re.fullmatch(rf"\d{{8}}T\d{{6}}-{os.getpid()}-\d{{5}}-POST-v1-messages\.json", names[0])
-    assert re.fullmatch(rf"\d{{8}}T\d{{6}}-{os.getpid()}-\d{{5}}-POST-v1beta-models-m-generateContent\.json", names[1])
+    assert re.fullmatch(rf"\d{{8}}T\d{{6}}-{os.getpid()}-\d{{5}}-{recorder._TOKEN}-POST-v1-messages\.json", names[0])
+    assert re.fullmatch(rf"\d{{8}}T\d{{6}}-{os.getpid()}-\d{{5}}-{recorder._TOKEN}-POST-v1beta-models-m-generateContent\.json",
+                        names[1])
+    assert re.fullmatch(r"[0-9a-f]{8}", recorder._TOKEN), "one token per process, no dash"
 
 
 # --- scenario 7: the SDK still parses after the hook has read the body ----------------------------------
@@ -734,14 +858,58 @@ def test_offline_tests_see_recording_off():
     assert config.RECORD_LIVE is False
 
 
+SUBPROCESS_DUMMIES = {"ANTHROPIC_API_KEY": "dummy-anthropic-key-0123456789ab", "ELEVENLABS_API_KEY": "dummy-eleven-key-0123456789abcd",
+                      "GOOGLE_API_KEY": "dummy-google-key-0123456789abcde", "ELEVENLABS_VOICE_ID": "dummy-voice-id-0123456789abcdef"}
+
+
 def run_pytest(*args, **env):
+    """A pytest in a subprocess. During `make check` this process's config holds the REAL keys from .env, and a
+    child inherits the environment: all four are overridden with dummies (load_dotenv does not override a
+    variable that is set), so nothing a child prints can be a real key."""
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args], cwd=ROOT,
-                          capture_output=True, text=True, env={**os.environ, **env}, timeout=300)
+                          capture_output=True, text=True, env={**os.environ, **SUBPROCESS_DUMMIES, **env}, timeout=300)
 
 
 def test_an_exported_record_live_does_not_change_an_offline_test():
     done = run_pytest("tests/test_recorder.py::test_offline_tests_see_recording_off", RECORD_LIVE="1")
     assert done.returncode == 0 and "1 passed" in done.stdout, done.stdout + done.stderr
+
+
+# --- W1: the fixture guard never prints a key; S5 and A2: odd fixture folders -----------------------------------
+
+@pytest.mark.parametrize("leak", ["configured", "key shape"])
+def test_the_fixture_guard_fails_without_printing_a_key_or_a_configured_secret(tmp_path, leak):
+    """Run in a subprocess whose environment carries ALL FOUR keys as dummies (during `make check` this process holds
+    the real ones, and a child inherits them), and grep what it printed for each dummy."""
+    shape = "sk-ant-api03-DUMMYDUMMYDUMMYDUMMYDUMMY"
+    text = SUBPROCESS_DUMMIES["ANTHROPIC_API_KEY"] if leak == "configured" else shape
+    folder = tmp_path / "fx" / "anthropic"
+    folder.mkdir(parents=True)
+    (folder / "20261101T120000-1-00001-abcd1234-POST-v1-messages.json").write_text(json.dumps({
+        "provider": "anthropic", "method": "POST", "url": "https://api.anthropic.com/v1/messages", "status": 200,
+        "headers": {}, "request": None, "response": {"leaked": text}}))
+    done = run_pytest("tests/test_contract.py::test_no_fixture_holds_a_key_or_a_configured_secret",
+                      LIVE_FIXTURES_DIR=str(tmp_path / "fx"))
+    out = done.stdout + done.stderr
+    assert done.returncode == 1 and "holds a key or a configured secret" in out, out
+    assert not [v for v in (*SUBPROCESS_DUMMIES.values(), shape) if v in out], "the failure printed a key"
+
+
+def start_fixture(folder: Path, name="20261101T120000-1-00001-abcd1234-POST-v1beta-models-veo-predictLongRunning.json"):
+    (folder / "google").mkdir(parents=True, exist_ok=True)
+    (folder / "google" / name).write_text(json.dumps({
+        "provider": "google", "method": "POST", "status": "200", "headers": {}, "request": None,
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/veo:predictLongRunning"} | {
+        "status": 200, "response": {"name": "models/veo/operations/op1"}}))
+
+
+def test_a_veo_start_with_no_poll_skips_with_a_message_and_a_killed_write_is_ignored(tmp_path):
+    start_fixture(tmp_path)
+    (tmp_path / "google" / "20261101T120001-1-00002-abcd1234-GET-v1beta-x.json.partial-1-2-abcd1234").write_text("{half")
+    done = run_pytest("tests/test_contract.py", "-rs", LIVE_FIXTURES_DIR=str(tmp_path))
+    assert done.returncode == 0 and "IndexError" not in done.stdout, done.stdout
+    assert re.search(r"SKIPPED .*no poll fixture follows it", done.stdout), done.stdout
+    assert "test_every_fixture_is_understood_by_a_parser" not in done.stdout, "the half file is not a fixture (it would fail)"
 
 
 # --- scenario 8: the contract tests skip with no fixtures and pass with the recorder's own ------------------
