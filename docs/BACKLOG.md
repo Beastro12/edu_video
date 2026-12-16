@@ -221,7 +221,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   `script.md`); `get_script` seeds missing outline/chapter files from the brief's folder;
   `--script-only` builds `script.json` with no keys, and `--estimate` runs.
 
-- [ ] P3-4 — A rerun without `--brief` restores a deleted chapter from the topic folder
+- [x] P3-4 — A rerun without `--brief` restores a deleted chapter from the topic folder
   Found in P3-3's review: seeding happens only on a run with `--brief`. On a rerun that leaves
   it out (allowed, since the kept brief is used), a deleted chapter goes to the writer and
   replaces reviewed scenes (a paid call). README and `--help` now say so.
@@ -229,7 +229,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   `--brief` seeds from it while that folder's `brief.key` equals the build's stamp; test: a
   chapter deleted from a seeded build comes back on a rerun without `--brief`, zero calls.
 
-- [ ] P1-14 — Ctrl-C during the submission of parallel work doesn't stop the workers
+- [x] P1-14 — Ctrl-C during the submission of parallel work doesn't stop the workers
   Found in P2-3's review (pre-existing, P1-5): `pipeline.in_parallel` creates the pool and
   submits futures before its `try`, so a Ctrl-C landing during submission skips the handler:
   `ledger.interrupted`/`stopping` are never set and the scenes already submitted keep making
@@ -361,6 +361,15 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
 Order set by docs/PLAN.md (2026-09-27): the run report first (the first live run needs
 it); batch mode waits for one verified live film.
 
+
+- [ ] P1-19 — The `seed` record's odd shapes (P1-14/P3-4 fix-round review, 2026-12-15)
+  W1: a `build/<slug>/seed` that is a directory crashes `_record_seed` (`os.replace`) and
+  `_stamp_brief`'s unlink with a traceback (the read path prints one line). Nothing paid is lost.
+  S1: a record ending in a newline (a hand edit) is rejected as "does not exist"; strip one `\n`.
+  S2: a dangling or looping symlink is silently "no record"; print the one line instead.
+  S3: the run report's Ctrl-C step names the Veo cost even when the run had no Veo job.
+  Accept: a directory record is replaced or refused in one line on both write paths, with tests;
+  S1–S3 each fixed or declined with a reason.
 - [x] P2-3 — Structured run log and a `run_report.md` per video (costs, timings, QA,
   fallbacks used).
   Accept (2026-10-14): every run past argument parsing writes `build/<slug>/run_report.md`,
@@ -405,14 +414,14 @@ it); batch mode waits for one verified live film.
   ≤ `TAIL_S`, or a longer final tail), asserted in `config.py`; a test on a built film finds no
   darkening while the last narration sounds. If a fade under the last words is wanted
   instead, record that in DECISIONS and close this.
-- [ ] P2-8 — The master `loudnorm` plays the film's first narration louder
+- [x] P2-8 — The master `loudnorm` plays the film's first narration louder
   Found in P2-6 (implementer and reviewer): after per-scene levelling, scenes 2–6 of a built
   film are within 0.1 dB from their first second, but scene 1's first second is +1.8 dB: the
   final mix's single-pass `loudnorm` (dynamic mode) starting up.
   Accept: the finished film's first narration holds its level within 0.5 dB from its first
   second on; the master still lands at `TARGET_LUFS` ± 1 LU with QA passing; test on a built
   film.
-- [ ] P2-9 — True-peak margin on dense bursts
+- [x] P2-9 — True-peak margin on dense bursts
   Found in P2-6's review: on a film of dense percussive bursts the final true peak reaches
   -0.3 dBTP (QA's ceiling is -1.0) before and after P2-6: the master `loudnorm` plus AAC (D15).
   Real narration is far less peaky; not seen on speech-like tests.

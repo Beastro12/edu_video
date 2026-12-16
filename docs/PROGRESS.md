@@ -1099,3 +1099,62 @@ DIVERGED:
   handler that had to cover it. Its version keeps the specified behaviour, and a test pins it.
 
 NEXT — P1-14 r2 changes the poll's `except` to BaseException, and that merge comes next.
+
+## 2026-11-21 P2-8 and P2-9 (redo) The master: one constant gain, and a true-peak margin
+CHANGED:
+- `assembly.py`:
+  - shared `_level_decision`;
+  - `master_chain` with a sample-exact cut;
+  - `master_level` and `master_level.json`;
+  - `mix_graph(voice_scale=)`.
+- `config.py`: `MASTER_AAC_MARGIN_DB`.
+- `qa.py`: the keyword.
+- `tests/conftest.py`: `build_film(voices=, music=)`.
+- `tests/test_master_level.py` (44 tests) and `tests/test_adversary_p2_8.py` (4 tests).
+- DECISIONS: D12, D15 and D28 amended, D32 new.
+
+CHECKED:
+- A redo of accepted work lost in A8. The spec was the accepted design with its review fixes.
+- On base, the first-narration test fails at +1.89 dB; after the fix, 0.00.
+- Mutations, all killed:
+  - loudnorm restored;
+  - the margin dropped;
+  - the key without the cut or the meter;
+  - no sample cut.
+- Clip and level names are pinned against the base.
+- auto/dev after the merge: 735 passed (orchestrator's run).
+- Not re-reviewed by Opus: it re-implements an accepted, reviewed design. The orchestrator
+  checked the diff's risk points (mix_key, D9 pins).
+
+ASSUMED — none.
+
+DIVERGED:
+- With music, the burst film reads −2.9 dBTP against the original −2.1; the test films differ.
+  The config comment states the redo's own numbers.
+
+NEXT — listen for double limiting on the first live film (D15).
+
+## 2026-12-15 P1-14 and P3-4 (redo) accepted: Ctrl-C on the parallel path; the `seed` record
+- After a container replacement (2nd), every agent commit was on its pushed `wip/*` branch (A8
+  worked): nothing was lost. The test environment was rebuilt.
+- auto/dev's lint gate had been red since 8078b89 (film sources committed without `make check`);
+  fixed in b118228, 735 passed.
+- Merged from wip/p1-14 (cherry-picked with -x): P1-14, P3-4, and their fix round.
+- DECISIONS: D17 note (Ctrl-C on the parallel path), D23 amendment (seeding and the `seed` record).
+- BACKLOG: P1-14 and P3-4 ticked; P1-19 new (the review's W1 and S1–S3).
+
+CHECKED:
+- Re-review (Opus): both earlier findings closed. The new assertions fail on the base and on the
+  broken variants; 4 mutations of the malformed-record guard all killed.
+- 16 malformed `seed` shapes, each through 3 entry points: one line, nothing seeded.
+- D23's refusal still comes first (4/4).
+- 14 real-signal state-table tests, 60 times each (840 runs): 0 failures, 0 hangs.
+- `make check`: 749 passed on the branch (reviewer); 797 passed on auto/dev after the merge (749 plus the 48 P2-8/P2-9 tests).
+
+ASSUMED — none.
+
+DIVERGED:
+- W1 (a directory at `seed` crashes the write paths) is a follow-up (P1-19), not fixed in the
+  branch: nothing paid is at risk and the traceback names the path.
+
+NEXT — P3-7 round 2 (in review) and P3-10 (being implemented).

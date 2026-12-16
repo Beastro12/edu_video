@@ -70,6 +70,10 @@ chapters and a readable `script.md` are in `topics/ai-global-workspace/`.
    - Look at the first stills as they land in `build/<topic>/visuals/`. If they don't look like
      the flat style you want, stop with Ctrl-C. That's safe: a rerun resumes and buys nothing
      twice.
+   - Ctrl-C waits for the calls in flight (they are paid for and are kept; a Veo job gives up
+     and is counted as paid), then stops. Press again and nothing changes: the wait is what
+     keeps the ledger right. `Ctrl-\` (SIGQUIT) kills at once; calls in flight are then not
+     recorded in the ledger, so the budget and the Veo daily cap undercount them.
    - Reruns can leave out `--brief` and `--style`; the build remembers both.
    - Drop `--no-ai-video` to allow Veo, at most 2 clips a day; `--estimate` shows the cost.
 5. **Read what came out.** All of it is in `build/<topic>/`:
@@ -137,7 +141,11 @@ and a `## Sources` heading with one entry per line (they go into the YouTube des
     the folder doesn't have go to the writer.
   - After editing the brief, re-review the chapters and update `brief.key` (the error says how);
     until then seeding is refused.
-  - A rerun without `--brief` doesn't seed: a deleted chapter would be written afresh.
+  - The build remembers the folder it was seeded from (`build/<topic>/seed`). A rerun without
+    `--brief` copies a deleted chapter (or the outline) back from it, with no Claude call, while
+    the folder's `brief.key` still matches the build's brief. A moved folder, or a brief edited
+    since, gets one line saying why, and the writer fills the gap as before.
+    `--brief build/<topic>/brief.md` (the kept copy) re-seeds from the record in the same way.
 
 A Veo clip or a still that fails for good (a safety filter, an invalid prompt, a Veo job
 that never finishes) is recorded in `build/<topic>/failures.json`, and later runs go straight to that

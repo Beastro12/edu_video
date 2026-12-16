@@ -90,7 +90,16 @@ LIMITER_MARGIN_DB = 0.1      # its limit sits this far under VOICE_TP_DBTP, for 
 assert 0.1 <= LIMITER_ATTACK_MS <= 80 and 1 <= LIMITER_RELEASE_MS <= 8000, "outside what alimiter accepts"
 assert 0.0625 <= 10 ** ((VOICE_TP_DBTP - LIMITER_MARGIN_DB) / 20) <= 1, "the limiter's limit must lie between -24 and 0 dBFS"
 TARGET_LUFS = -16            # final master
-MASTER_TP_DBTP = -2.0        # true-peak ceiling for loudnorm; AAC adds a little, QA allows -1 (was -1.5)
+MASTER_TP_DBTP = -2.0        # the film's true-peak ceiling before the AAC margin below; QA allows -1.0 on the encoded film
+# The master is one constant gain, read first (P2-8), and a limiter joins only if that gain would pass
+# MASTER_TP_DBTP - MASTER_AAC_MARGIN_DB. The margin is there because the film's AAC encode adds to the true peak.
+# Measured (FFmpeg 6.1.1; tests/test_voice_level's two burst narrations, three scenes each, with and without music):
+# AAC adds 0.0-2.9 dB to a dense burst's true peak, erratically (the encoded peak of the same limit lands anywhere in
+# between). Worst encoded true peak of the four films, by margin: 2.0 -> -1.7 dBTP ('peakier' WITHOUT music, the worst
+# path; with music -2.9); 1.5 -> -1.0 ('peakier' with music); 1.0 -> -0.2; 0.0 -> +0.4. QA's limit is -1.0.
+MASTER_AAC_MARGIN_DB = 2.0
+assert 0.0625 <= 10 ** ((MASTER_TP_DBTP - MASTER_AAC_MARGIN_DB - LIMITER_MARGIN_DB) / 20) <= 1, \
+    "the master limiter's limit must lie between -24 and 0 dBFS"
 
 # --- Visual style (P3-2) ---------------------------------------------------------
 # Only the pictures change between presets; voice, pacing and music stay. Each prompt suffix
@@ -219,11 +228,13 @@ assert 0 < THUMBNAIL_SUBTITLE_RATIO <= 1 and 0 <= THUMBNAIL_SUBTITLE_OPACITY <= 
 # --- Pipeline ---------------------------------------------------------------
 BRIEF_FILE = "brief.md"         # the research brief (--brief), kept in the build folder; metadata reads its Sources
 BRIEF_KEY_FILE = "brief.key"    # which brief the script stage was written with, so a change can't go unnoticed
+SEED_FILE = "seed"              # the folder (absolute path) the build was seeded from, so a rerun without --brief can seed again (P3-4)
 STYLE_FILE = "style"            # which style the build's pictures are made in, so a rerun can't quietly switch
 RUNNING_FILE = "running"        # written while a run is in progress (pid, start), removed when it ends; a build that still has it was stopped
 MAX_CRITIC_ROUNDS = 2
 MAX_MANIM_ATTEMPTS = 3
 WORKERS = 4                   # scenes whose narration / visual are generated at the same time
+PARALLEL_POLL_S = 0.2         # in_parallel looks for a Ctrl-C or a failure this often (P1-14): a press waits at most this
 MANIM_MAX_SHORTFALL = 0.25    # a render this much shorter than its scene gets one retiming request
 STILL_REVIEW_RETRIES = 2      # a still Claude rejects is regenerated with the critique this many times, then Manim
 STILL_REVIEW_MAX_TOKENS = 500 # the verdict is a short JSON

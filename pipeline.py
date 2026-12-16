@@ -6,8 +6,11 @@
 """
 import argparse
 import shutil
+import signal
 import sys
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+import threading
+import time
+from concurrent.futures import ALL_COMPLETED, FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import config
@@ -87,6 +90,10 @@ def _stamp_brief(work: Path, brief: str | None) -> None:
     if conflict:
         raise RuntimeError(conflict)
     if not (work / config.BRIEF_KEY_FILE).exists() or _recorded_brief(work) != brief_key(brief):
+        # The seed record (P3-4) belongs to the brief it was recorded under: a first or changed stamp ends it,
+        # first, so a crash between the two leaves no record rather than one for another brief. Free: D9 is
+        # untouched (nothing paid is keyed by it).
+        (work / config.SEED_FILE).unlink(missing_ok=True)
         # before any generation, so a crash leaves a stamp that matches the files
         _write_text(work / config.BRIEF_KEY_FILE, brief_key(brief))
 
@@ -171,15 +178,24 @@ def _load_seed(seed: Path, brief: str) -> list[Path]:
     return files
 
 
-def _plan_seed(seed: Path, chapter_files: list[Path], work: Path) -> tuple[list[Path], str | None]:
+def _outline_matches(seed: Path, work: Path) -> bool:
+    """The build has no outline yet, or has the seed's: its chapters then belong to the seed. Reads only."""
+    outline = seed / "outline.json"
+    return not (work / outline.name).exists() or load_json(work / outline.name) == load_json(outline)
+
+
+def _plan_seed(seed: Path, chapter_files: list[Path], work: Path,
+               advice: bool = True) -> tuple[list[Path], str | None]:
     """What seeding would do to `work`, file by file (P3-3): the seed files it would copy (the
     outline first, then the chapters the build lacks), and a note when it leaves something because
     the build's copy differs. The build's outline must be the seed's, or none is: its chapters
-    belong to it. Reads only."""
+    belong to it. `advice` False (P3-4: a run without --brief, seeding from the record) leaves out
+    the "delete ..." hints. Reads only."""
     outline = seed / "outline.json"
-    if (work / outline.name).exists() and load_json(work / outline.name) != load_json(outline):
-        return [], (f"{outline.name} in {work} isn't the one in {seed}; not seeding (to start from the "
-                    "seed's, delete the build's outline.json, chapter_*.json and script.json)")
+    if not _outline_matches(seed, work):
+        return [], (f"{outline.name} in {work} isn't the one in {seed}; not seeding"
+                    + (" (to start from the seed's, delete the build's outline.json, chapter_*.json and "
+                       "script.json)" if advice else ""))
     copy = [] if (work / outline.name).exists() else [outline]
     differ = []
     for path in chapter_files:
@@ -187,23 +203,108 @@ def _plan_seed(seed: Path, chapter_files: list[Path], work: Path) -> tuple[list[
             copy.append(path)
         elif load_json(work / path.name) != load_json(path):
             differ.append(path.name)
-    note = (f"{', '.join(differ)}: not the same in {work} as in {seed}; keeping the build's (to take "
-            "the seed's, delete the build's copy and script.json)") if differ else None
+    note = (f"{', '.join(differ)}: not the same in {work} as in {seed}; keeping the build's"
+            + (" (to take the seed's, delete the build's copy and script.json)" if advice else "")) if differ else None
     return copy, note
 
 
-def seed_script(seed: Path, chapter_files: list[Path], work: Path, brief: str) -> None:
+def _shown_note(note: str | None, copy: list[Path], seed: Path, work: Path, recorded: bool) -> str | None:
+    """`note`, unless it is chatter: on a run that seeds from the record (P3-4) the build says something
+    only when it copies, or when it rejects the folder (an outline that isn't the build's)."""
+    if note and recorded and not copy and _outline_matches(seed, work):
+        return None
+    return note
+
+
+def _record_seed(work: Path, seed: Path) -> None:
+    """Write the folder the build is seeded from (P3-4), an absolute path, atomically and only when it
+    changes. Readers: `_recorded_seed`, on a rerun without --brief."""
+    path, text = work / config.SEED_FILE, str(seed.resolve())
+    try:
+        current = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):  # none, or one nobody can read (hand-edited): replaced
+        current = None
+    if current != text:
+        _write_text(path, text)
+
+
+def _seed_needed(work: Path) -> bool:
+    """The build lacks outline.json or a chapter file its outline lists (no outline.json counts as
+    lacking one); an outline that can't be read does too, and get_script reports it."""
+    try:
+        chapters = load_json(work / "outline.json")["chapters"]
+        return any(not (work / f"chapter_{ch['number']:02d}.json").exists() for ch in chapters)
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
+    """The folder recorded in `work` by an earlier seeding (P3-4), with the chapter files it holds, for a run
+    that has the build's own kept brief (a rerun without --brief, or --brief <work>/brief.md). Reads only.
+    - Nothing unless the build lacks outline.json or a chapter its outline lists: a build that is whole
+      is not checked, so a topic folder that moved or was re-reviewed since is none of its business.
+    - The folder is used only when it exists, has a brief.md, its brief.key matches that brief.md (reviewed
+      with this version) and it is the build's brief (brief_key equal to the build's stamp), and _load_seed
+      finds a valid script. Otherwise ONE line says why, and nothing is seeded (no error: the writer then
+      fills the gap, with the kept brief)."""
+    record = work / config.SEED_FILE
+    if not record.exists() or not _seed_needed(work):
+        return None, []
+
+    def reject(why: str) -> tuple[None, list]:
+        print(f"• script: not seeding from the folder recorded in {record}: {why}")
+        return None, []
+
+    try:
+        text = record.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return reject(f"cannot read it ({type(e).__name__})")
+    try:  # a record is hand-editable: whatever is wrong with it is one line, never a traceback
+        folder = Path(text)
+        if not text or not folder.is_absolute():
+            return reject(f"{text!r} is not an absolute path")
+        if folder.resolve() == work.resolve():
+            return reject("it names the build folder itself, which is not a seed")
+        if not folder.exists():
+            return reject(f"{text!r} does not exist")
+        if not folder.is_dir():
+            return reject(f"{text!r} is not a folder")
+        try:
+            topic_brief = (folder / config.BRIEF_FILE).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as e:
+            return reject(f"{folder / config.BRIEF_FILE} cannot be read ({type(e).__name__})")
+        try:
+            chapters = _load_seed(folder, topic_brief)  # its brief.key against its own brief.md, and the script
+        except ValueError as e:
+            return reject(str(e))
+        if brief_key(topic_brief) != brief_key(brief):
+            return reject(f"the {config.BRIEF_FILE} in {folder} is not the brief this script was written with "
+                          "(it was changed since)")
+        return folder, chapters
+    except (OSError, ValueError) as e:  # a NUL byte, a name too long, a brief.key that is a folder, a key that isn't UTF-8
+        return reject(f"{text[:80]!r} cannot be used ({type(e).__name__})")
+
+
+def seed_script(seed: Path, chapter_files: list[Path], work: Path, brief: str, recorded: bool = False) -> None:
     """Start or complete the build's script from the reviewed one in the brief's folder (P3-3):
     its outline and chapters, each copied only where the build has no file of that name. The
     writer does the rest, with the brief. Stamps first, after the brief check, so a crash
-    mid-copy leaves a stamp that matches the files; a rerun finishes the job."""
+    mid-copy leaves a stamp that matches the files; a rerun finishes the job.
+
+    P3-4: then the folder is recorded in the build (unless its outline isn't the build's) and the brief is
+    kept, both before any copy, so a rerun WITHOUT --brief finds the kept brief and the folder and
+    completes the job; `recorded` is that rerun (it prints only what it copies or why it rejects)."""
     _stamp_brief(work, brief)
-    copy, note = _plan_seed(seed, chapter_files, work)
+    if _outline_matches(seed, work):
+        _record_seed(work, seed)
+    keep_brief(brief, work)
+    copy, note = _plan_seed(seed, chapter_files, work, advice=not recorded)
     for path in copy:
         with atomic_output(work / path.name) as tmp:
             shutil.copyfile(path, tmp)
     if copy:
         print(f"• script: seeded {', '.join(p.name for p in copy)} from {seed}")
+    note = _shown_note(note, copy, seed, work, recorded)
     if note:
         print(f"• script: {note}")
 
@@ -419,31 +520,188 @@ def print_estimate(topic: str, est: dict[str, float], worst: dict[str, float], s
     if not image_agent.available():
         print("  (no GOOGLE_API_KEY: stills and Veo scenes are counted as Manim)")
 
+class _Run:
+    """What `in_parallel`'s parallel path knows about one run (P1-14): when Ctrl-C was pressed, which jobs
+    failed and when, and whether the SIGINT handler may touch `ledger`'s Events.
+
+    The object is the SIGINT handler itself. It only records: a plain list append, and the two flags, and
+    never while `guard` is up. The guard exists because a handler runs on the main thread between two
+    bytecodes, possibly inside the main thread's own `Event.set()` / `.clear()` of those flags, which holds
+    the Event's (non-reentrant) lock: a handler calling `.set()` there would wait for itself forever. The
+    main thread raises the guard around every such call, so the handler then only records; when the guarded
+    section ends and a press was recorded, the main thread sets the flags itself. Handlers can also nest
+    (a second press while the first is in `.set()`), so the handler raises the guard around its own calls
+    too. It prints nothing (a print could re-enter the console's own lock)."""
+
+    def __init__(self):
+        self.presses: list[float] = []  # time.monotonic() of each press, in order
+        self.failures: list[tuple[float, BaseException]] = []  # (when, error) of each job that raised
+        self.guard = False
+        self.waiting = 0  # calls in flight when the main thread last looked
+
+    def __call__(self, signum, frame):
+        self.presses.append(time.monotonic())
+        self.set_flags()
+
+    def set_flags(self) -> None:
+        """Stop everything, even a Veo job in flight (it is recorded as billed). Does nothing while the
+        guard is up: the main thread then sets them when its guarded section ends."""
+        if self.guard:
+            return
+        self.guard = True
+        try:
+            ledger.stopping.set()
+            ledger.interrupted.set()
+        finally:
+            self.guard = False
+
+    def guarded(self, *calls) -> None:
+        """The main thread's own Event calls, with the handler barred from touching the Events; then
+        whatever a press recorded meanwhile is paid."""
+        self.guard = True
+        try:
+            for call in calls:
+                call()
+        finally:
+            self.guard = False
+        if self.presses:
+            self.set_flags()
+
+    def job(self, fn):
+        def run_one(x):
+            if self.presses:  # queued when the press came: not started (the run raises KeyboardInterrupt, so
+                return None   # nothing reads this result)
+            try:
+                return fn(x)
+            except BaseException as e:
+                self.failures.append((time.monotonic(), e))
+                raise
+        return run_one
+
+    def verdict(self, raised: KeyboardInterrupt | None = None) -> BaseException | None:
+        """What `in_parallel` raises: whichever came first, a press or a failed job (a job that fails
+        because of the press, say "the run is stopping", comes after it by construction). A press first
+        is a KeyboardInterrupt; a failure first is that failure, noted if a press followed. A press that
+        was recorded is never turned into a normal return."""
+        failure = min(self.failures, key=lambda f: f[0], default=None)
+        if self.presses and (failure is None or self.presses[0] <= failure[0]):
+            return raised or KeyboardInterrupt()
+        if failure is not None:
+            if self.presses:
+                failure[1].add_note(f"Ctrl-C pressed while waiting for {self.waiting} calls in flight")
+            return failure[1]
+        return None
+
+
+def _stop(run: _Run, futures: list, interrupt: bool) -> None:
+    """Cancel what is queued, then raise the flags (`interrupt`: a press, so a Veo job in flight gives up
+    too), and say what is being waited for. Cancelling first: a queued job must not start in the gap."""
+    for f in futures:
+        f.cancel()
+    run.guarded(ledger.stopping.set, *([ledger.interrupted.set] if interrupt else []))
+    n = sum(1 for f in futures if not f.done())
+    if interrupt:
+        print(f"• stopping: waiting for {n} calls in flight to finish (a Veo job gives up and is counted as paid)"
+              if n else "• stopping: no calls in flight")
+    elif n:
+        print(f"• stopping after a failure: waiting for {n} calls in flight to finish (Ctrl-C now makes a Veo "
+              "job give up and counts it as paid)")
+
+
+def _await(run: _Run, futures: list) -> None:
+    """Return when every future is done or cancelled. Looks every PARALLEL_POLL_S: the handler only records
+    a press, and a record-only handler doesn't end a timed wait early. The first press or failure stops the
+    run, once."""
+    stopped = False
+    while True:
+        pending = [f for f in futures if not f.done()]
+        if not run.presses:  # what a press that comes next interrupted
+            run.waiting = len(pending)
+        if not stopped and (run.presses or run.failures):
+            stopped = True
+            _stop(run, futures, interrupt=bool(run.presses))
+            continue
+        if not pending:
+            return
+        wait(pending, timeout=config.PARALLEL_POLL_S,
+             return_when=ALL_COMPLETED if stopped else FIRST_EXCEPTION)
+
+
 def in_parallel(fn, items: list) -> list:
     """fn over items on WORKERS threads, results in the items' order. The first failure (say
     BudgetExceeded) stops the run at once: calls not yet started are cancelled and, until the
-    calls in flight have finished, no new paid call may be reserved (ledger.stopping)."""
+    calls in flight have finished, no new paid call may be reserved (ledger.stopping).
+
+    Ctrl-C (P1-14, D17). An asynchronous KeyboardInterrupt raised inside concurrent.futures or
+    threading can leave a started worker no one joins, or end the wait without recording a paid Veo
+    job; no try/finally around those internals is safe. So the parallel path installs a SIGINT handler
+    (`_Run`) that only records the press, and everything else is the main thread's loop:
+    - it stops submitting at a press, cancels what is queued, raises both flags (a Veo job in flight
+      gives up and is recorded as billed) and waits for the futures in flight, then raises
+      KeyboardInterrupt;
+    - after a failed job it does the same with `stopping` only, and a press during that wait also
+      makes a Veo job give up. Whichever came first decides what is raised: a press first is a
+      KeyboardInterrupt (jobs failing because of it are not re-raised); a failure first is
+      re-raised, noted with the press;
+    - a second press is harmless. Ctrl-\\ (SIGQUIT) kills at once, and calls in flight are then not
+      recorded in the ledger;
+    - the end order is fixed: shut the pool down (the handler still installed, so a press there only
+      records), raise the guard for good, clear the flags, restore the handler, and only then raise.
+      A press is never swallowed: this never returns normally after one.
+
+    The handler is installed only on the main thread and only when SIGINT is still Python's default
+    (asyncio.Runner's rule): under nohup (SIG_IGN), a custom or a C handler, or off the main thread,
+    nothing is installed and Ctrl-C does what it did before: an exception inside the pool's machinery,
+    caught here as a press (flags, cancel, wait, re-raise), with no guarantee about a thread that was
+    being started.
+
+    Two limits, both small. A press in the few bytecodes after the handler is restored (the default is back)
+    surfaces as a bare KeyboardInterrupt, even where a failed job came first: everything is already cleaned up
+    by then, but the failure's note is lost. And "no reservation after the press" means after the handler has
+    run (it records the press, then sets the flags, in that order): a call that reserved in the instants
+    between the signal arriving and the handler running is not a late one.
+
+    The sequential path (WORKERS <= 1, or one item) installs nothing: the main thread makes the calls,
+    and a Ctrl-C in a Veo poll is recorded by the poll itself (agents/ai_video.py)."""
     if config.WORKERS <= 1 or len(items) <= 1:
         return [fn(x) for x in items]
-    pool = ThreadPoolExecutor(config.WORKERS)
-    futures = [pool.submit(fn, x) for x in items]
+    run = _Run()
+    installed = (threading.current_thread() is threading.main_thread()
+                 and signal.getsignal(signal.SIGINT) is signal.default_int_handler)
+    if installed:  # before the try: a press already pending raises from here, with nothing yet to undo
+        signal.signal(signal.SIGINT, run)
+    pool, futures, raised = None, [], None
     try:
-        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
-        failed = next((f for f in futures if f in done and f.exception() is not None), None)
-        if failed is not None:
-            raise failed.exception()
-        return [f.result() for f in futures]
-    except KeyboardInterrupt:
-        ledger.interrupted.set()  # even a Veo job in flight gives up (it's recorded as billed)
-        ledger.stopping.set()
-        raise
-    except BaseException:  # jobs in flight finish and are cached; nothing new starts
-        ledger.stopping.set()
-        raise
+        try:
+            pool = ThreadPoolExecutor(config.WORKERS)
+            for x in items:
+                if run.presses:
+                    break
+                futures.append(pool.submit(run.job(fn), x))
+            _await(run, futures)
+        except KeyboardInterrupt as e:  # no handler (see above): an exception, wherever it landed
+            raised = e
+            run.presses.append(time.monotonic())
+            _await(run, futures)
+        except BaseException:  # our own error: like a failed job, the calls in flight finish, nothing new starts
+            _stop(run, futures, interrupt=False)
+            raise
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
-        ledger.stopping.clear()  # nothing is in flight any more: the next run starts clean
-        ledger.interrupted.clear()
+        try:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+        finally:
+            run.guard = True  # for good: from here the handler only records
+            try:
+                ledger.stopping.clear()  # nothing is in flight any more: the next run starts clean
+                ledger.interrupted.clear()
+            finally:
+                if installed:
+                    signal.signal(signal.SIGINT, signal.default_int_handler)
+    error = run.verdict(raised)
+    if error is not None:
+        raise error
+    return [f.result() for f in futures]
 
 
 def generate_assets(script: dict, work: Path, allow_veo: bool, retry_failed: bool = False) -> list[dict]:
@@ -505,7 +763,8 @@ def render_film(script: dict, work: Path, allow_veo: bool, seed: str, retry_fail
 def keep_brief(brief: str, work: Path) -> None:
     """Copy the brief into the build folder, so metadata (and a later run report) find it from
     `work` alone. Called once get_script has accepted it: the copy is the brief the script was
-    written from."""
+    written from; and at seeding too (P3-4), right after the stamp, so a crash mid-copy leaves a
+    kept brief for the rerun without --brief."""
     dest = work / config.BRIEF_FILE
     if not dest.exists() or dest.read_text(encoding="utf-8") != brief:
         _write_text(dest, brief)
@@ -528,7 +787,9 @@ def main():
                          "(or none) is refused; a rerun may leave it out and uses the kept one. "
                          "An outline.json (and chapter_NN.json files) next to the brief is a "
                          "reviewed script: a run with --brief copies in whichever of its files "
-                         "the build lacks (a rerun without --brief doesn't)")
+                         "the build lacks. The build remembers that folder (build/<topic>/seed): a rerun "
+                         "without --brief copies in a deleted chapter from it again, while the folder's "
+                         "brief.key matches the build's brief")
     ap.add_argument("--style", choices=sorted(config.STYLES),
                     help="how the pictures look: calm = dark, soft, cinematic; flat = flat vector shapes in "
                          "rich colour on deep navy. Voice, pacing and music stay calm. Default: the style "
@@ -547,7 +808,7 @@ def main():
     if recorded not in (None, config.STYLE):
         print(f"• style: this build is recorded as {recorded}; this run makes its pictures in {config.STYLE} "
               f"instead (any already made in {recorded} are kept)")
-    brief, seed, seed_chapters = None, None, []
+    brief, seed, seed_chapters, recorded_seed = None, None, [], False
     if args.brief is not None:
         try:
             brief = args.brief.read_text(encoding="utf-8-sig")
@@ -561,10 +822,17 @@ def main():
                 seed_chapters = _load_seed(seed, brief)
             except ValueError as e:
                 ap.error(f"--brief: {e}")
+        elif args.brief.resolve() == (work / config.BRIEF_FILE).resolve() and kept_brief(work) is not None:
+            # the kept copy (what a refusal suggests): the folder it was seeded from, as on a rerun without it
+            seed, seed_chapters = _recorded_seed(work, brief)
+            recorded_seed = seed is not None
+        # (any other --brief is never mixed with the record: D23's refusal comes first)
     elif _script_started(work):
         brief = kept_brief(work)  # a rerun: the script goes on with the brief it was written with
         if brief is not None:
             print(f"• brief: using the one this script was written with ({work / config.BRIEF_FILE})")
+            seed, seed_chapters = _recorded_seed(work, brief)  # P3-4: a deleted chapter comes back from its folder
+            recorded_seed = seed is not None
 
     allow_veo = ai_video.available() and not args.no_ai_video
     if args.estimate:
@@ -572,9 +840,10 @@ def main():
         if conflict:
             print(f"this run would be refused: {conflict}")
         if seed is not None:
-            copy, note = _plan_seed(seed, seed_chapters, work)
+            copy, note = _plan_seed(seed, seed_chapters, work, advice=not recorded_seed)
             if copy:
                 print(f"• script: would seed {', '.join(p.name for p in copy)} from {seed}")
+            note = _shown_note(note, copy, seed, work, recorded_seed)
             if note:
                 print(f"• script: {note}")
         print_estimate(args.topic, estimate_cost(args.minutes, work, allow_veo, args.skip_critic,
@@ -589,7 +858,7 @@ def main():
         if _brief_conflict(work, brief) is None:  # a refused run changes nothing; get_script says why
             _record_style(work)  # first, like brief.key: a run that stops in the script stage keeps it
         if seed is not None:
-            seed_script(seed, seed_chapters, work, brief)
+            seed_script(seed, seed_chapters, work, brief, recorded=recorded_seed)
 
         script = run.script = get_script(args.topic, args.minutes, work, args.skip_critic, brief)
         if brief is not None:
