@@ -567,9 +567,11 @@ class Run:
     def _next_steps(self, rows: list[SceneRow] | None) -> str:
         steps = []
         if isinstance(self.error, KeyboardInterrupt):
+            # P1-20: the Veo clause only for a run that could buy Veo; with Veo not allowed there is no such job
+            veo = ("; a Veo job abandoned on Ctrl-C is counted as paid, and a rerun asks Veo again"
+                   if self.allow_veo else "")
             steps.append(f"Stopped by Ctrl-C at {self.timeline.stopped_in or 'setup'}; rerun the same command "
-                         "to resume (nothing finished is bought again; a Veo job abandoned on Ctrl-C is counted as paid, "
-                         "and a rerun asks Veo again)")
+                         f"to resume (nothing finished is bought again{veo})")
         elif self.error is not None:
             steps.append(f"Stopped at {self._stop()}; see the error above (finished work stays cached)")
         elif self.outcome == "script only":

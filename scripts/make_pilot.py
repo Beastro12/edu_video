@@ -145,8 +145,12 @@ def hard_link_problem(folder: Path) -> str | None:
 
 
 def read_text_file(path: Path) -> str | None:
-    """A UTF-8 file's text, or None if it is missing, a folder, a broken link or not UTF-8."""
+    """A UTF-8 file's text, or None if it is missing, a folder, a pipe, a broken link or not UTF-8. The type is
+    checked before the open (`stat` follows links), so a FIFO cannot block the tool (P1-20 E8). Never
+    pipeline._read_record here: this tool's main catches only Refusal, and its callers refuse on None."""
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None

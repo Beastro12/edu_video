@@ -5,8 +5,10 @@
     python pipeline.py "A paper from last month" --brief brief.md           # verified facts for new research
 """
 import argparse
+import os
 import shutil
 import signal
+import stat
 import sys
 import threading
 import time
@@ -57,6 +59,66 @@ def _write_text(path: Path, text: str) -> None:
         tmp.write_text(text, encoding="utf-8")
 
 
+class RecordInTheWay(ValueError):
+    """A folder (or a FIFO, a device) sits where a build record is to be written or deleted (P1-20). A
+    ValueError so a caller that wants a message gets one, but NEVER an OSError: `_record_veo` turns its
+    OSError into RecordNotSaved, "the choice was not saved", which would be the wrong thing to say here."""
+
+
+def _record_shape(path: Path) -> tuple[str, str]:
+    """(shape, what it is) of what is at a build record's path, without opening it, so a FIFO cannot block
+    (P1-20). shape is "absent", "file" (a regular file, or a link that leads to one), "folder", "other" (a FIFO,
+    a device, a socket) or "broken" (a link to nothing, a loop, or a path that cannot be examined).
+    `lexists` first: it is True for a dangling link, which `exists` calls absent. Then `stat`, which follows
+    links, and never `lstat` (that would call a link to a valid file a link)."""
+    if not os.path.lexists(path):
+        return "absent", "is not there"
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as e:
+        if not os.path.lexists(path):  # gone since the check above
+            return "absent", "is not there"
+        if path.is_symlink():
+            return "broken", "is a link to nothing (it is broken or loops)"
+        return "broken", f"cannot be examined ({type(e).__name__})"
+    if stat.S_ISREG(mode):
+        return "file", "is a file"
+    if stat.S_ISDIR(mode):
+        return "folder", "is a folder, not a file"
+    return "other", "is not a file (a pipe or a device)"
+
+
+def _read_record(path: Path) -> str | None:
+    """The one reading rule for the build's records (seed, style, ai_video; P1-20). The file's UTF-8 text, or
+    None when nothing is at the path. Anything else that is not readable text raises
+    ValueError(f"{path} <what it is>; fix or delete the file"): a folder, a FIFO, a link to nothing or a loop, text
+    that is not UTF-8. The text is read with universal newlines, as `read_text` does, so a hand-edited
+    "\r\n" arrives as "\n"."""
+    shape, what = _record_shape(path)
+    if shape == "absent":
+        return None
+    if shape != "file":
+        raise ValueError(f"{path} {what}; fix or delete the file")
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:  # deleted since the check: no record
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"{path} cannot be read ({type(e).__name__}); fix or delete the file") from None
+
+
+def _refuse_in_the_way(path: Path) -> str:
+    """Before a record is written or deleted: RecordInTheWay, in one line, if a folder (or a FIFO, ...) is at
+    its path. os.replace onto a folder would raise IsADirectoryError, a traceback. A link of any kind is not in
+    the way: the write replaces the link itself, never what it points at (P3-9 adv_3). Returns the shape: "absent", "file", or "broken" (a link the reader refuses)."""
+    shape, what = _record_shape(path)
+    if shape in ("folder", "other"):
+        if not path.is_symlink():
+            raise RecordInTheWay(f"{path} {what}; delete it, then rerun")
+        return "broken"  # a link to a folder: replaced like any link the reader would refuse
+    return shape
+
+
 def _script_started(work: Path) -> bool:
     return (work / "outline.json").exists() or (work / "script.json").exists() or any(work.glob("chapter_*.json"))
 
@@ -93,7 +155,10 @@ def _stamp_brief(work: Path, brief: str | None) -> None:
         # The seed record (P3-4) belongs to the brief it was recorded under: a first or changed stamp ends it,
         # first, so a crash between the two leaves no record rather than one for another brief. Free: D9 is
         # untouched (nothing paid is keyed by it).
-        (work / config.SEED_FILE).unlink(missing_ok=True)
+        seed_record = work / config.SEED_FILE
+        if seed_record.is_dir() and not seed_record.is_symlink():  # P1-20 E4: only a folder is refused; a pipe or link is unlinked
+            raise RecordInTheWay(f"{seed_record} is a folder, not a file; delete it, then rerun")
+        seed_record.unlink(missing_ok=True)
         # before any generation, so a crash leaves a stamp that matches the files
         _write_text(work / config.BRIEF_KEY_FILE, brief_key(brief))
 
@@ -102,9 +167,10 @@ def _recorded_style(work: Path) -> str | None:
     """The style the build's pictures are made in (P3-2), or None for a build with no record
     (made before styles, or not yet past its script), which counts as no choice made."""
     path = work / config.STYLE_FILE
-    if not path.exists():
+    text = _read_record(path)  # ValueError, one line, for a shape that is not a readable file (P1-20)
+    if text is None:
         return None
-    name = path.read_text(encoding="utf-8").strip()
+    name = text.strip()
     if name not in config.STYLES:
         raise ValueError(f"{path} says {name!r}, which is not a style ({', '.join(sorted(config.STYLES))}); "
                          "fix or delete the file")
@@ -124,20 +190,21 @@ def pick_style(flag: str | None, recorded: str | None, default: str) -> tuple[st
 
 def _record_style(work: Path) -> None:
     """Before any picture is made, so a run that stops partway leaves the style it was making."""
-    if _recorded_style(work) != config.STYLE:
-        _write_text(work / config.STYLE_FILE, config.STYLE)
+    path = work / config.STYLE_FILE
+    shape = _refuse_in_the_way(path)  # P1-20: first, and never through the raw reader
+    # a link to nothing counts as different and is replaced (P3-9 adv_3)
+    if shape == "broken" or _recorded_style(work) != config.STYLE:
+        _write_text(path, config.STYLE)
 
 
 def _recorded_veo(work: Path) -> str | None:
     """Whether the build allows Veo (P3-9): "on" or "off", or None for a build with no record (made
     before P3-9, or never told), which counts as no choice made. Reads only."""
     path = work / config.VEO_FILE
-    if not path.exists():
+    text = _read_record(path)  # ValueError, one line, for a shape that is not a readable file (P1-20)
+    if text is None:
         return None
-    try:
-        name = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as e:
-        raise ValueError(f"{path} cannot be read ({type(e).__name__}); fix or delete the file") from None
+    name = text.strip()
     if name not in ("on", "off"):
         raise ValueError(f"{path} says {name!r}, which is not on or off; fix or delete the file")
     return name
@@ -165,9 +232,10 @@ def _record_veo(work: Path, choice: str, source: str) -> None:
     so a later change of the default reaches old builds. An unchanged record is never rewritten.
     If the write fails the choice exists nowhere, so the run stops and says so: a rerun with no flag
     would otherwise be on by default and buy Veo clips (D20) without a word."""
-    recorded = _recorded_veo(work)
+    path = work / config.VEO_FILE
+    shape = _refuse_in_the_way(path)  # P1-20: before anything is written, and never through the raw reader
+    recorded = None if shape == "broken" else _recorded_veo(work)  # a link to nothing is "different": replaced
     if (choice == "off" or source == "--ai-video") and recorded != choice:
-        path = work / config.VEO_FILE
         try:
             _write_text(path, choice + "\n")
         except OSError as e:
@@ -270,9 +338,10 @@ def _record_seed(work: Path, seed: Path) -> None:
     """Write the folder the build is seeded from (P3-4), an absolute path, atomically and only when it
     changes. Readers: `_recorded_seed`, on a rerun without --brief."""
     path, text = work / config.SEED_FILE, str(seed.resolve())
+    shape = _refuse_in_the_way(path)  # P1-20: a folder at the name is one line, not IsADirectoryError
     try:
-        current = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):  # none, or one nobody can read (hand-edited): replaced
+        current = path.read_text(encoding="utf-8") if shape == "file" else None
+    except (OSError, UnicodeDecodeError):  # none, a link to nothing, or one nobody can read (hand-edited): replaced
         current = None
     if current != text:
         _write_text(path, text)
@@ -298,7 +367,7 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
       finds a valid script. Otherwise ONE line says why, and nothing is seeded (no error: the writer then
       fills the gap, with the kept brief)."""
     record = work / config.SEED_FILE
-    if not record.exists() or not _seed_needed(work):
+    if not os.path.lexists(record) or not _seed_needed(work):  # lexists: a link to nothing is a record, and a bad one
         return None, []
 
     def reject(why: str) -> tuple[None, list]:
@@ -306,9 +375,15 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
         return None, []
 
     try:
-        text = record.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        return reject(f"cannot read it ({type(e).__name__})")
+        text = _read_record(record)
+    except ValueError as e:  # a folder, a pipe, a link to nothing, text that is not UTF-8: one line, never opened blind
+        why = str(e).removeprefix(f"{record} ").removesuffix("; fix or delete the file")
+        return reject(f"it {why}")
+    if text is None:  # gone since the check above
+        return None, []
+    # P1-20: one trailing newline (an editor's) is not part of the path. `_read_record` has read "\r\n" as "\n".
+    # Nothing else is stripped: a path may end in spaces.
+    text = text.removesuffix("\n")
     try:  # a record is hand-editable: whatever is wrong with it is one line, never a traceback
         folder = Path(text)
         if not text or not folder.is_absolute():
@@ -953,7 +1028,7 @@ def main():
             run_report.stage("QA")
             run.qa = qa.run_qa(final)  # writes qa.json next to the film
             qa.print_report(run.qa)
-    except RecordNotSaved as e:  # the report was written by the block; nothing broader is caught
+    except (RecordNotSaved, RecordInTheWay) as e:  # the report was written by the block; nothing broader is caught
         print(e, file=sys.stderr)
         sys.exit(1)
     if not run.qa["passed"]:  # outside the block: SystemExit would be written up as a stop
