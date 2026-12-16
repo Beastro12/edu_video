@@ -485,7 +485,9 @@ def test_an_interrupted_seed_is_completed_on_the_rerun_without_calling_claude(fo
     with pytest.raises(OSError, match="disk full"):
         seed_run(monkeypatch, folder)
     assert sorted(p.name for p in build.iterdir()) == [  # P2-3: the crash left its report too; P3-4: and the
-        "brief.key", "brief.md", "chapter_01.json", "outline.json", "run_report.md", "seed", "style"]  # kept brief and record
+        "brief.key", "brief.md", "chapter_01.json", "outline.json", "run_report.md", "running", "seed", "style"]
+    # (kept brief and record; P3-7: the empty running/ folder a run's marker lived in, its marker gone with the report)
+    assert list((build / "running").iterdir()) == []
     assert (build / "brief.key").read_text() == content_key("brief", BRIEF), "the stamp went in first"
     monkeypatch.setattr(shutil, "copyfile", real)
     capsys.readouterr()

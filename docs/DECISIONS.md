@@ -790,3 +790,42 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
   Every fixture is read by hand before it is committed.
 - **Not chosen:** `httpx_client=` for Google (above); `utils.atomic_output` for recordings (it
   replaces, and its temp name ends in `.json`); turning recording off at conftest import.
+
+**D34 — A run in progress holds a locked marker; the pilot tool copies only a finished pilot (P3-7;
+2026-12-16).**
+- **The marker.** Each run writes `build/<slug>/running/<run_id>.json` before anything is made
+  (`run_report.mark_running`): an O_EXCL `.partial-<pid>` file with O_CLOEXEC (never inherited by
+  FFmpeg, Manim or any child), locked with `fcntl.flock(LOCK_EX)` (never `lockf` or fcntl record
+  locks), written, fsynced, then `os.replace`d. The final name never exists unlocked. The descriptor
+  is held for the whole run; the content `{pid, started, run}` is information only.
+- **The end of a run.** After `run_report.md` is written (`Run.write` returns True) the run unlinks
+  its own marker, then closes the descriptor. If the report was not written it closes the descriptor
+  and leaves the file. A failed unlink is reported and never hides the run's own error (D26). A
+  `running` that is not a writable folder is a usage error (exit 2) before anything is made.
+- **The reader.** Only `scripts/make_pilot.py copy`. It lstats each `*.json` (not `.partial-`) and
+  refuses by name anything that is not a plain file; opens with O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC
+  and tries `flock(LOCK_SH|LOCK_NB)`: held → a run is going (refuse); free → that run was stopped
+  (SIGKILL, SIGTERM, SIGHUP, power loss, or no report written; refuse with the rerun command); OSError
+  → the disk cannot lock (refuse, naming the file). A run going wins over a stopped one in the
+  message; a marker vanishing after the listing was a run that ended. A shared lock, so two copies of
+  one stopped run don't take each other for a run.
+- **Superseded, never swept.** A stopped or unknown marker is superseded when `run_report.md` says
+  finished (or finished, QA failed) and its mtime is strictly newer than the marker's; copy names it
+  as safe to delete and goes on. Nobody deletes markers: they are the evidence a run was stopped.
+- **The rest of the gate.** The report's outcome, then script.json no newer than the report, then no
+  unfinished or unreadable review log of the current script. Copy records the marker names and the
+  report's mtime before the gate; any change after the walk gives NOT COMPLETE (exit 1) and no film
+  command. Every printed rerun carries `--no-ai-video`; without script.json it is the seed form
+  (`config.SEED_FILE`, D23), so a rerun never plans a new script.
+- **Copy itself** (P3-7): every refusal before any write; the pilot's style recorded in the film via
+  `put_new`; files hard-linked under a `.partial-` name and never replaced (no fallback; a disk
+  without hard links is refused); review logs last, each read once and carried only with its
+  picture; `visuals/manim_media/`, clips, manifests, failures.json and script files never carried.
+- **Cost and caches.** Free. The marker is not a cache key, never carried to a film, never read by
+  `--estimate` (D9).
+- **Known limit.** On a disk without locks, a run that overlaps a later run that finishes is
+  superseded while it still runs; the files stay whole.
+- **Not verified.** macOS was not run; BSD `flock` semantics were relied on.
+- **Not chosen:** pid liveness (reuse, OverflowError); one last-writer-wins marker (two runs of one
+  build); `lockf`; a sweep of stale markers by the next run; inferring "finished" from manifest.json
+  or the thumbnail stage (they passed during a rerun and during the thumbnail stage).

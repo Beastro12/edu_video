@@ -483,3 +483,5 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | a5ebc | Opus | design checker | P3-10 fix spec | 1 | success | GO-with-changes E1–E6: my W1 test would itself have printed real .env keys on a regression (config holds them in make check); os.link inside atomic_output works only by accident; conftest-import variant would turn off a recording smoke |
 | 2026-12-16 | a7c65 | Sonnet | implementer | P3-10 | 2 (fix) | success | all must-fix and E1–E6 closed with tests; 17 mutations killed; 800 passed |
 | 2026-12-16 | a5ebc | Opus | reviewer | P3-10 fix round | 2 | success | ACCEPT: 15/16 own mutations killed (the survivor equivalent); adversary tests fail on old code; no test can print a real key; 800 passed |
+| 2026-12-16 | a19b9 | Sonnet | implementer | P3-7 r3 | 3 (fix) | success | every state-table row and E1–E8 tested; 50 mutations killed after fixing a hole in its own test; one sound deviation (LOCK_SH); 1063 passed |
+| 2026-12-16 | a514e | Opus | reviewer | P3-7 r3 | 2 | success | ACCEPT: 13 own mutations killed; races pass at both worker counts; merge leaves P3-4 unchanged; 1063 passed |

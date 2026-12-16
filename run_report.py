@@ -7,8 +7,12 @@ Built only from files the run already wrote (ledger, manifest, failures.json, re
 QA report it was handed) and from timings kept in memory: no network, no paid call. Written in a
 `finally`, so a run that stops says where and why, and never lets a failure of its own hide the
 error that stopped the run. Free text goes through utils.redact."""
+import fcntl
+import json
 import os
+import re
 import shlex
+import stat
 import sys
 import time
 from collections import Counter
@@ -26,6 +30,7 @@ from agents import ai_video, image_agent
 from utils import atomic_output, brief_key, load_json, log, redact
 
 FILE = "run_report.md"
+PARTIAL = ".partial-"  # a file being made: a marker is written under this name, then renamed
 PREVIOUS = "run_report.prev.md"  # the report this run replaced: one is kept
 STAGES = ("script", "narration", "visuals", "scene clips", "assembly", "metadata", "thumbnail", "QA")
 PLAN_ORDER = ("ai_video", "still", "manim")  # best first: a scene fell back when it ended up later
@@ -120,24 +125,25 @@ class Run:
 
     # --- writing it ---
 
-    def write(self) -> None:
+    def write(self) -> bool:
         """Never raises: a report that can't be written, or a console that has gone away (stdout
         piped to `head`), must not replace the error that stopped the run. The report this one
         replaces is kept as run_report.prev.md, so a refused or stopped rerun does not take the
-        last finished run's QA and scene table with it."""
+        last finished run's QA and scene table with it. True if the report was written: the run's
+        marker is taken away only then (S1)."""
+        wrote = False
         try:
             text = self.render()  # first: if it fails, the old report stays where it is
             if (self.work / FILE).exists():
                 os.replace(self.work / FILE, self.work / PREVIOUS)
             with atomic_output(self.work / FILE) as tmp:
                 tmp.write_text(text, encoding="utf-8")
+            wrote = True
             message = f"• run report: {self.work / FILE}"
         except Exception as e:  # noqa: BLE001
             message = f"• run report: could not write the run report ({type(e).__name__}: {e})"
-        try:
-            log(message)
-        except OSError:
-            pass
+        _say(message)
+        return wrote
 
     def render(self) -> str:
         scenes = self._scene_rows()
@@ -191,9 +197,9 @@ class Run:
         return _line(f"none: {t.reason}", 300)
 
     def _header(self) -> str:
-        title = (self.script or {}).get("title") or "not known yet"
-        return "\n".join([
-            f"# Run report: {self.topic}", "",
+        title = _line((self.script or {}).get("title") or "not known yet")  # one line each: a newline in a title or a
+        return "\n".join([                                                    # topic must not start an Outcome line
+            f"# Run report: {_line(self.topic)}", "",
             f"- **Film:** {title}",
             f"- **Started:** {self.started:%Y-%m-%d %H:%M:%S} UTC",
             f"- **Outcome:** {self._outcome()}",
@@ -388,21 +394,127 @@ def _cell(text, limit: int = 200) -> str:
     return _line(text, limit).replace("|", "\\|")
 
 
+FINISHED = ("finished", "finished, QA failed")  # the Outcome lines of a run that went to the end
+_OUTCOME = re.compile(r"^- \*\*Outcome:\*\* (.*)$", re.M)
+
+
+def last_outcome(work: Path) -> str | None:
+    """The Outcome line of the build's run_report.md ("finished", "stopped at visuals: ...", "script
+    only"), or None if there is no readable report."""
+    try:
+        header = (work / FILE).read_text(encoding="utf-8").split("\n## ", 1)[0]
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = _OUTCOME.search(header)
+    return found.group(1).strip() if found else None
+
+
+def _say(message: str) -> None:
+    """One console line that can never raise (a console that has gone away must not stop a run or hide its error)."""
+    try:
+        log(message)
+    except OSError:
+        pass
+
+
+def running_folder_problem(work: Path) -> str | None:
+    """Why this build cannot hold run markers, or None: build/<slug>/running must be a real folder this user
+    can write to (not a file, not a link of any kind). pipeline.main asks before anything is made."""
+    folder = work / config.RUNNING_DIR
+    try:
+        mode = os.lstat(folder).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"{folder} cannot be read ({type(e).__name__}); fix it, then run again"
+    if not stat.S_ISDIR(mode):
+        return f"{folder} is not a folder; remove it, then run again"
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return f"{folder} is a folder this user cannot write to; fix its permissions, or remove it, then run again"
+    return None
+
+
+def mark_running(work: Path, run_id: str) -> int:
+    """Say a run is in progress here, before anything is made: build/<slug>/running/<run id>.json (pid, start,
+    run: information only; nothing decides on them). The file is written under a .partial- name, locked with
+    flock, and renamed, so the final name never exists unlocked (a flock sits on the inode and survives the
+    rename). The returned descriptor is kept open for the whole run: a run that ends cleanly removes the file,
+    one that is killed leaves it, and the kernel drops its lock with the process, so a marker nobody holds is a
+    run that was stopped. The descriptor is not inheritable (a child that outlived us would hold the lock), and
+    it is flock, never lockf or fcntl locks, which any close of any descriptor of the file drops."""
+    problem = running_folder_problem(work)
+    if problem:
+        raise RuntimeError(problem)
+    folder = work / config.RUNNING_DIR
+    final = folder / f"{run_id}.json"
+    tmp = folder / f"{run_id}.json{PARTIAL}{os.getpid()}"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o644)
+    except OSError as e:
+        raise RuntimeError(f"{folder} cannot be written to ({type(e).__name__}: {e}); fix it, then run again") from e
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as e:  # a disk without locks: the film is never blocked by the pilot tool's marker
+            _say(f"• run marker: this disk cannot lock files ({type(e).__name__}: {e}); the marker is written "
+                 "but not held, so scripts/make_pilot.py copy cannot tell whether this run is going")
+        data = json.dumps({"pid": os.getpid(), "started": _now().isoformat(timespec="seconds"), "run": run_id}).encode()
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+        os.replace(tmp, final)
+    except BaseException:
+        os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    return fd
+
+
+def clear_running(work: Path, run_id: str, fd: int, wrote: bool) -> None:
+    """The end of a run. Its report was written: remove its own marker (only that name), then let go of the lock.
+    It was not (the report could not be written, or the run was interrupted while writing it): leave the marker,
+    unlocked, so copy says the run did not finish instead of trusting the report of the run before. Never raises
+    (a failed unlink is said, never hides the run's own error); the descriptor is closed last, after the unlink,
+    so there is no moment with the name present and unlocked and the run's report not yet its own."""
+    try:
+        if wrote:
+            try:
+                os.unlink(work / config.RUNNING_DIR / f"{run_id}.json")
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                _say(f"• run marker: could not remove {work / config.RUNNING_DIR / f'{run_id}.json'} "
+                     f"({type(e).__name__}: {e}); it is safe to delete")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 @contextmanager
 def recording(work: Path, topic: str, brief_path: Path | None, brief: str | None,
               allow_veo: bool) -> Iterator[Run]:
     """Attribute the run's ledger entries to this film, time its stages and write the report when
-    the block ends, however it ends (an error, Ctrl-C, a normal return)."""
+    the block ends, however it ends (an error, Ctrl-C, a normal return). While it runs, the build has
+    this run's marker (mark_running), which is removed after the report is written."""
     global _current
     with ledger.attribute_to(work.name) as run_id:
-        run = _current = Run(work, run_id, topic, brief_path, brief, allow_veo)
+        marker = mark_running(work, run_id)  # P3-7: what scripts/make_pilot.py reads to know a pilot is still going
+        wrote = False
         try:
-            yield run
-        except BaseException as e:
-            run.error = e
-            raise
+            run = _current = Run(work, run_id, topic, brief_path, brief, allow_veo)
+            try:
+                yield run
+            except BaseException as e:
+                run.error = e
+                raise
+            finally:
+                _current = None
+                run.timeline.close(stopped=run.error is not None)
+                run.total_s = _clock() - run._t0
+                wrote = run.write()
         finally:
-            _current = None
-            run.timeline.close(stopped=run.error is not None)
-            run.total_s = _clock() - run._t0
-            run.write()
+            clear_running(work, run_id, marker, wrote)  # after the report: a copy that sees no marker finds the finished report

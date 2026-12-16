@@ -230,6 +230,7 @@ BRIEF_FILE = "brief.md"         # the research brief (--brief), kept in the buil
 BRIEF_KEY_FILE = "brief.key"    # which brief the script stage was written with, so a change can't go unnoticed
 SEED_FILE = "seed"              # the folder (absolute path) the build was seeded from, so a rerun without --brief can seed again (P3-4)
 STYLE_FILE = "style"            # which style the build's pictures are made in, so a rerun can't quietly switch
+RUNNING_DIR = "running"         # build/<slug>/running/<run id>.json: one marker per run in progress, held by a flock for the whole run (run_report.mark_running); a marker nobody holds is a run that was stopped
 MAX_CRITIC_ROUNDS = 2
 MAX_MANIM_ATTEMPTS = 3
 WORKERS = 4                   # scenes whose narration / visual are generated at the same time

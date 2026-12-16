@@ -1181,3 +1181,28 @@ ASSUMED — macOS not run (no hard-link or redirect difference expected).
 DIVERGED — none from the binding specs; the implementer's 4 small deviations were reviewed and kept.
 
 NEXT — P3-7 round 3 (in re-review), then P3-9.
+
+## 2026-12-16 P3-7 accepted: the pilot tool (`scripts/make_pilot.py`) and the run marker (D34)
+- `make OUT --from SRC --chapters N`: a pilot topic of chosen chapters; `copy PILOT FILM`: hands a
+  finished pilot's paid audio and visuals to the film build, never replacing a file.
+- The pipeline now marks a run in progress (`build/<slug>/running/`, one locked marker per run).
+- Merged as one commit: the redo's rounds 1–3 (07d7081, fafb3a7, 3dcce03, 7d74c76, 637d0da,
+  996d5c3, ccddd56, 74dd6a6, 42ccfc4 on wip/p3-7), applied as their total diff against the auto/dev
+  they merged (3bd1eef).
+- DECISIONS: D34. BACKLOG: P3-7 ticked.
+
+CHECKED:
+- Round 2 review (Opus a514e): the gate inferred from leftover files was closed, but 7 of 19
+  mutations survived and 4 Warnings. Round 3 spec design-checked (E1–E8, probed: lock across rename
+  and SIGKILL, inheritance by children, lockf, a FIFO hanging copy).
+- Round 3: 50 mutations by the implementer, all killed (after it fixed a hole in its own test);
+  13 by the reviewer, all killed; the A1/A5 races pass at WORKERS=1 and default; real processes
+  killed with SIGKILL, SIGTERM, SIGHUP; a child outliving its killed parent.
+- `make check`: 1063 passed on the branch; 1128 passed, 9 skipped on auto/dev after the merge (862 + 266).
+
+ASSUMED — macOS not run (BSD flock semantics relied on).
+
+DIVERGED — copy takes LOCK_SH, not the spec's LOCK_EX (reviewed: better; two copies of one stopped
+run no longer see each other as running).
+
+NEXT — P3-9 (the build remembers `--no-ai-video`), then P3-8, P1-19.

@@ -276,7 +276,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   - Output is PASS/FAIL per line, with errors redacted.
   - The exit code is non-zero on any FAIL.
   - Offline tests mock every provider.
-- [ ] P3-7 — Pilot tool: one chapter as a seed folder (N3)
+- [x] P3-7 — Pilot tool: one chapter as a seed folder (N3)
   Accept:
   - `scripts/make_pilot.py --chapters 1 OUT` writes into OUT (outside `topics/`): brief.md, a
     correct brief.key, a one-chapter outline.json and chapter_01.json.
