@@ -29,7 +29,7 @@ Veo clip, with fallbacks) → FFmpeg assembly (crossfades, music bed, ducking, �
 
 - `make check` — lint + offline tests. Free. **Must pass before every commit.**
 - `make smoke` — live tests (`-m live`). Costs money. Only under the budget rules below.
-- `python pipeline.py "<topic>" --minutes 15 [--script-only] [--no-ai-video]`
+- `python pipeline.py "<topic>" --minutes 15 [--script-only] [--no-ai-video | --ai-video]`
 
 ## The iteration loop (do this every time)
 

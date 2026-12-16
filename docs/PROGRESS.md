@@ -1206,3 +1206,33 @@ DIVERGED — copy takes LOCK_SH, not the spec's LOCK_EX (reviewed: better; two c
 run no longer see each other as running).
 
 NEXT — P3-9 (the build remembers `--no-ai-video`), then P3-8, P1-19.
+
+## 2026-12-16 P3-9 accepted: the build remembers whether Veo is allowed (D35)
+- `build/<slug>/ai_video` holds `on` or `off`. `--no-ai-video` once keeps a later no-flag rerun off; `--ai-video`
+  (new) turns it back on. A default-on run writes nothing. `--estimate` reads the record and never writes it.
+- Fix round 1 (adversary a34bb's adv_1): if the record can't be written, the run stops with one line,
+  "your Veo choice (off) was NOT saved; rerun with --no-ai-video", exit 1, no traceback. The record is
+  now written before the style.
+- Cherry-picked from wip/p3-9: c038355, 02de3db, 046e02a, 6f0f71c.
+- Spec: docs/specs/P3-9_P3-10.md (P3-9), docs/specs/P3-9_fix1.md with design check E1–E9.
+- DECISIONS: D35. BACKLOG: P3-9 ticked. P1-20 (the build records' odd shapes; renumbered from a duplicate P1-19,
+  now also the review's S1 and S4), P1-21 (test-order leak, confirmed on base), P1-22 (a duplicate-id check).
+- CLAUDE.md's command line lists `--ai-video` (review S3).
+- AGENT_LEDGER A9: the reviewers' success streak hides misses on failed or colliding writes. Rules
+  adopted: the state-table rows for those (WORKFLOW), and saying whether a failing adversary test can be met
+  (adversary.md).
+
+CHECKED:
+- Review a0827 (Opus): ACCEPT, no Critical or Warning. Its 19 mutations were all killed. 4 of them crashed
+  on a first pattern that matched twice; I checked that each rerun pattern matches exactly once.
+- Adversary a34bb: 1 real finding, fixed. Hand edits (10 forms) and a symlinked record held.
+- Fix round: 12 mutations killed. I read the diff against the spec: the handler catches only RecordNotSaved.
+- `make check`: 1237 passed on wip/p3-9; 1237 passed, 9 skipped on auto/dev after the merge.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs. The implementer's 2 fix-round deviations were reviewed and kept.
+Adversary adv_1 was replaced by the table rows: its invariant (zero Veo after a lost record) can't be met
+by any implementation (D35 known limits).
+
+NEXT — P3-8 (run report lines for the first live runs), then P1-20, P1-21, P1-22.

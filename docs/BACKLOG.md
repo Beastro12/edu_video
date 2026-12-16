@@ -292,7 +292,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   - each QA check's margin to its limit;
   - this run's estimate vs its ledger total, when an estimate was made in the same run.
   Tests on faked runs.
-- [ ] P3-9 — The build remembers `--no-ai-video` (N6)
+- [x] P3-9 — The build remembers `--no-ai-video` (N6)  (done 2026-12-16; D35)
   Veo is on whenever a Google key is set (ai_video.available). A rerun without the flag could
   therefore buy Veo clips (about €2.94 each) unasked.
   Accept:
@@ -362,7 +362,8 @@ Order set by docs/PLAN.md (2026-09-27): the run report first (the first live run
 it); batch mode waits for one verified live film.
 
 
-- [ ] P1-19 — The `seed` record's odd shapes (P1-14/P3-4 fix-round review, 2026-12-15)
+- [ ] P1-20 — The build records' odd shapes: `seed`, `style`, `ai_video` (P1-14/P3-4 fix-round review,
+  2026-12-15; P3-9 review S1, S4, 2026-12-16). Numbered P1-19 by mistake in 112ed97; P1-19 is the probe kit.
   W1: a `build/<slug>/seed` that is a directory crashes `_record_seed` (`os.replace`) and
   `_stamp_brief`'s unlink with a traceback (the read path prints one line). Nothing paid is lost.
   S1: a record ending in a newline (a hand edit) is rejected as "does not exist"; strip one `\n`.
@@ -370,6 +371,18 @@ it); batch mode waits for one verified live film.
   S3: the run report's Ctrl-C step names the Veo cost even when the run had no Veo job.
   Accept: a directory record is replaced or refused in one line on both write paths, with tests;
   S1–S3 each fixed or declined with a reason.
+  P3-9 review: S1, a dangling symlink at `build/<slug>/ai_video` (or `style`) reads as no record
+  (`path.exists()`); use `os.path.lexists` and refuse a non-regular file in one line. S4, a non-UTF-8
+  or folder `style` record gives a traceback (`_recorded_style`); make it a usage error like `ai_video`.
+- [ ] P1-21 — Test-order leak: two `recording()` blocks exited out of order leave `ledger._film`/`_run` set
+  (P3-9 review, 2026-12-16). `test_run_report.py::test_two_runs_of_one_build_each_keep_their_own_marker_until_they_end[A ends first]`
+  then `test_budget.py::test_every_paid_call_is_logged_with_its_estimated_cost` fails (extra `film`/`run`
+  keys); `make check`'s order hides it. Test-only: one process enters one `recording()`. Accept: the test
+  (or an autouse fixture) restores `ledger._film`, `ledger._run`, `run_report._current`, and the pair runs
+  in both orders.
+- [ ] P1-22 — `make check` fails on a duplicate BACKLOG or DECISIONS id (AGENT_LEDGER A9)
+  112ed97 reused P1-19 unnoticed for a day. Accept: a test lists every `P<n>-<m> —` item id and every
+  `D<n> —` heading and fails, naming both lines, on a repeat; it passes on the current files.
 - [x] P2-3 — Structured run log and a `run_report.md` per video (costs, timings, QA,
   fallbacks used).
   Accept (2026-10-14): every run past argument parsing writes `build/<slug>/run_report.md`,

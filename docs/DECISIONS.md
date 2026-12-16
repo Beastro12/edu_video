@@ -829,3 +829,40 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
 - **Not chosen:** pid liveness (reuse, OverflowError); one last-writer-wins marker (two runs of one
   build); `lockf`; a sweep of stale markers by the next run; inferring "finished" from manifest.json
   or the thumbnail stage (they passed during a rerun and during the thumbnail stage).
+
+**D35 — The build records whether Veo is allowed (P3-9; 2026-12-16).**
+- **What.** `build/<slug>/ai_video` holds `on` or `off` and a newline. Each run and each estimate
+  decides: `--ai-video` / `--no-ai-video` (mutually exclusive) > the record > on (the default, unchanged).
+  It prints `• ai video: <choice> (<source>)`; when a flag changes a recorded choice, a switch line
+  ("this run turns it …", or "would turn" under `--estimate`); with the choice on and no
+  `GOOGLE_API_KEY`, that Veo and still scenes use Manim.
+- **When it is written.** Only by `_record_veo`, atomically (`_write_text`), inside `recording`, before
+  the script stage and before the style record (so a failed style write cannot cost the Veo choice),
+  and only when the run is not refused for a brief conflict (D25's guard). Only `off`, or `on` typed as
+  `--ai-video`, is written, and only when it differs from the record. A run that is on by default
+  writes nothing, so a later change of the default (PLAN decision 3) reaches old builds. The record
+  holds the choice, never whether a key exists.
+- **When the write fails.** The run stops with `RecordNotSaved` (an OSError): exit 1, one stderr line,
+  no traceback. The line says the choice was NOT saved, the flag to rerun with, what the build still
+  says if it had a record, and the file and error. Nothing has been bought at that point. Only this
+  error is caught; any other OSError keeps its traceback.
+- **When it is not written.** `--estimate` never writes it; a refused run does not either (spec P3-9
+  scenario 7: a refused run changes nothing, so a later rerun is a fresh command). Each still prints the
+  choice it would use. A record that is not `on`/`off` (after `.strip()`), unreadable, or a folder is a
+  usage error (exit 2) before anything is made; nothing hand-edited is read as `on`.
+- **Off is sticky, cache included.** Under off even a cached Veo clip is skipped and a still is bought
+  (D20; `make_visual`); the record keeps that on every rerun until `--ai-video`. Cached clips are never
+  deleted.
+- **Report.** `run_report.md` names the reason: `--no-ai-video`, "recorded in the build", and/or "no
+  GOOGLE_API_KEY". Its header adds "(rerun with --ai-video to allow it)" only when a key is set; the
+  Next steps line names `--ai-video`, plus the key when it is missing.
+- **Pilot tool (D34).** `copy` does not carry the record; the printed film command carries
+  `--no-ai-video`, and the film's first run records it.
+- **Cost and caches.** Free. No paid cache key depends on the record (D9).
+- **Known limits.** A record that could not be written is lost: a later run with no flag is on by
+  default (the failed run's message names the flag to retype). A run reads the record once, at start,
+  so a concurrent run of the same build that records off does not stop an earlier run that started on.
+  A dangling symlink in the record's place counts as no record, as for `style` (BACKLOG P1-20).
+- **Not chosen:** recording a default-on run (it would freeze today's default into every build);
+  refusing a no-flag run on a build with no record (it would break the default for builds made before
+  P3-9); carrying the record in `copy` (the printed flag is explicit); recording key availability.

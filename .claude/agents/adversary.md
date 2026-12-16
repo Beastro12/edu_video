@@ -24,6 +24,9 @@ Run `pytest -q tests/test_adversary_<task>.py` in the worktree. Edit no other fi
 Report each test's name, the sequence it runs, the invariant it asserts, and whether it passes or
 fails (with the assertion line). A failing test is a finding. A test that can't be written
 because the spec's invariant is unclear is also a finding: say what is unclear.
+For a failing test, also say whether any implementation could make it pass. If none could (the
+thing to remember was never written, say), name the observable that should change instead: a
+message, an exit code, a refusal (A9).
 
 Scratch files: only in your own folder, `<scratchpad>/<task>-<first 5 chars of your agent id, or your role>/`.
 Never write to the scratchpad root: generic names (mutate.py, probe.py) collided between agents

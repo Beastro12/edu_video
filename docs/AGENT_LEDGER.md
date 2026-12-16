@@ -355,6 +355,37 @@ point.
 - Redo specs for P2-8/P2-9, P3-7 and P1-14/P3-4 were written from the accepted designs and the
   reviews in that transcript, so the redo starts with every review finding already in it.
 
+### A9. Success streaks (Opus reviewers and design checkers; Haiku adversaries) and the orchestrator's needs-fix streak (2026-12-16)
+
+**The record (the live log below; no interview, which A6 found costly):**
+- **Opus reviewers and design checkers, since A8:** afd95, acc45, a68c6, a514e ×3, a5ebc ×3, a0827, a638b: all successes. This trips both the per-instance trigger (a514e, a5ebc) and the per-role trigger.
+- **Haiku adversaries:** a2650, a4d3f and a34bb, three successes in a row.
+- **The orchestrator (main, Opus), three needs-fix in a row:**
+  - 8078b89 committed without `make check` (lint red for 3 weeks);
+  - the P3-9 spec, written 2026-10-26, never said what happens when the record's write fails (found now by a34bb);
+  - 112ed97 reused the number P1-19 in BACKLOG (the probe kit had held it since e37ddf1). Renumbered to P1-20 at P3-9's acceptance.
+
+**Why the reviewers' streak — the task, the instructions, or the method?** Mostly the definition. "Success" counts only Criticals that held up and false Criticals, never a miss. Checked against the record:
+- **Reviewers did find real issues:** a514e's C-1, 7 of 19 mutations surviving; a5ebc's W1, a test that would print a key.
+- **But in the last two tasks that persist state, the adversary found what the accepting review missed:**
+  - P3-10: a4d3f's A1 (a same-second restart overwrites a recording) and A2 (a half file matches `*.json`);
+  - P3-9: a34bb's adv_1 (a failed write of `off` lets a later no-flag run buy Veo, a Critical by the definition above).
+- **The class is the same both times:** what happens when the persisting write itself fails or collides. Reviewers probe the decision logic (flags, records, races, keys) with mutations. Nobody told them to make the write raise.
+- **So: the method is good, and the instructions have one blind spot.** The adversary covers it at Haiku cost, so the pair works. A reviewer's "success" overstates it.
+
+**Why the adversaries' streak:** the task framing. adversary.md points them at multi-run, crash and hand-edit sequences from the spec's invariants, the class (A1) that implementers' fake-based tests skip.
+- **One weakness:** a34bb's failing test asserted an invariant no implementation can meet (zero Veo after a lost record). It took the orchestrator and a design check to turn it into the right observable: a message that names the lost choice.
+
+**Why the orchestrator's streak:** my own commits and specs have no gate. Two of the three were bookkeeping I did not check: the lint gate, and a BACKLOG number. The third was a spec state table with no row for "the write fails".
+- **Related drift, also mine:** the P3-9 review prompt said "Full suite ONCE", against reviewer.md:39 (A6: "Use targeted tests. The orchestrator runs the full suite"). It cost 13 minutes of the shared lock.
+
+**Actions:**
+1. **The definitions (adopted here):** a reviewer round is *success (missed)* when an adversary or a later round finds a Critical-class issue in what it accepted. a0827 (P3-9) and a5ebc (P3-10 round 1) are re-marked below.
+2. **WORKFLOW spec template (adopted):** every state table for a persisted file gets a "the write raises (full disk) / a name collides" row. That puts it in the spec, where both the implementer and the reviewer see it.
+3. **adversary.md (adopted):** when a sequence fails, also say whether any implementation could pass it. If none could, name the observable that should change instead (a message, an exit code).
+4. **My review prompts (adopted):** no full-suite line. reviewer.md:39 stands; I run the suite at acceptance.
+5. **BACKLOG P1-22 (queued):** `make check` fails on a duplicate BACKLOG or DECISIONS id.
+
 ## Actions taken (2026-10-16)
 
 | From | Change | Where |
@@ -478,10 +509,18 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | a7c65 | Sonnet | implementer | P3-10 | 1 | pending review | 781 passed, 9 skipped; 30 mutations killed (2 after tightening its own tests); measured client_args vs httpx_client |
 | 2026-12-16 | a514e | Opus | design checker | P3-7 r3 spec | 1 | success | GO-with-changes (E1–E8): probed the lock across rename and SIGKILL, 2000 LOCK_NB attempts, an inheritable fd and fork holding the lock for an orphan, lockf's failure modes, a FIFO hanging copy. My spec missed child-process inheritance, non-regular entries and lockless disks |
 | 2026-12-16 | a4d3f | Haiku | adversary | P3-10 | 1 | success | 3 findings, all real: same-second same-pid restart overwrites a recording; a killed write leaves a `*.partial-…json` half file that a `*.json` glob takes; the import-time Anthropic client stays hooked under an exported RECORD_LIVE=1. No secret leak found |
-| 2026-12-16 | a5ebc | Opus | reviewer | P3-10 | 1 | success | NEEDS FIX for W1 only: the contract test's secret guard prints the real key on failure and reads keys outside config.py; 13-shape leak sweep found no leak (MIME-wrapped base64 the one gap); 32 mutations, 25 killed, 4 real test gaps; 781 passed |
+| 2026-12-16 | a5ebc | Opus | reviewer | P3-10 | 1 | success (missed; A9) | NEEDS FIX for W1 only: the contract test's secret guard prints the real key on failure and reads keys outside config.py; 13-shape leak sweep found no leak (MIME-wrapped base64 the one gap); 32 mutations, 25 killed, 4 real test gaps; 781 passed |
 | 2026-12-16 | a7c65 | Sonnet | implementer | P3-10 | 1 | needs fix | W1 above and the adversary's 3 sequences |
 | 2026-12-16 | a5ebc | Opus | design checker | P3-10 fix spec | 1 | success | GO-with-changes E1–E6: my W1 test would itself have printed real .env keys on a regression (config holds them in make check); os.link inside atomic_output works only by accident; conftest-import variant would turn off a recording smoke |
 | 2026-12-16 | a7c65 | Sonnet | implementer | P3-10 | 2 (fix) | success | all must-fix and E1–E6 closed with tests; 17 mutations killed; 800 passed |
 | 2026-12-16 | a5ebc | Opus | reviewer | P3-10 fix round | 2 | success | ACCEPT: 15/16 own mutations killed (the survivor equivalent); adversary tests fail on old code; no test can print a real key; 800 passed |
 | 2026-12-16 | a19b9 | Sonnet | implementer | P3-7 r3 | 3 (fix) | success | every state-table row and E1–E8 tested; 50 mutations killed after fixing a hole in its own test; one sound deviation (LOCK_SH); 1063 passed |
 | 2026-12-16 | a514e | Opus | reviewer | P3-7 r3 | 2 | success | ACCEPT: 13 own mutations killed; races pass at both worker counts; merge leaves P3-4 unchanged; 1063 passed |
+| 2026-12-16 | af48b | Sonnet | implementer | P3-9 | 1 | needs fix | adversary a34bb's adv_1: a failed write of `off` lets a later no-flag run buy Veo (a spec gap: the spec had no such row); 84 tests, 23 mutations killed; 1212 passed |
+| 2026-12-16 | a34bb | Haiku | adversary | P3-9 | 1 | success | 1 real finding (adv_1, above), though its test asserted an unattainable invariant; hand edits (10 forms) and a symlinked record both held |
+| 2026-12-16 | a0827 | Opus | reviewer | P3-9 | 1 | success (missed) | ACCEPT, no Critical; 19 mutations killed (4 crashed on first patterns, rerun unique: checked by the orchestrator); confirmed the test-order leak on base (→ P1-21); missed adv_1 (A9) |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P3-9 (2026-10-26 spec) | — | needs fix | no row for "the record write fails"; adv_1 found it |
+| 2026-12-16 | a638b | Opus | design checker | P3-9 fix spec | 1 | success | GO with E1–E9: my row 1 said "before the script stage" (it's inside it); a missing row 1b (`--ai-video` write fails); an atomic-replace variant; the handler must catch only RecordNotSaved |
+| 2026-12-16 | af48b | Sonnet | implementer | P3-9 | 2 (fix) | success (orchestrator-reviewed) | all rows and E1–E9 tested; 12 mutations killed; 2 sound deviations (fixture alias for ruff F811; a round-1 pinned test now expects exit 1); 1237 passed |
+| 2026-12-16 | main | Opus | orchestrator (process) | BACKLOG | — | needs fix | 112ed97 reused P1-19; renumbered P1-20. Also: my P3-9 review prompt asked for a full suite against reviewer.md:39 |
+| 2026-12-16 | main | Opus | (analysis) | — | — | — | triggers: Opus reviewer/design-checker success streak, Haiku adversary ×3, orchestrator needs fix ×3 → A9 |

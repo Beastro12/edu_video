@@ -34,6 +34,9 @@ file.
    - A fix the orchestrator writes in answer to a finding is written as a state table: for each
      recorded file it touches, the rows none, same, different and malformed (A5: P3-7's fix
      covered one row of three).
+   - Every state table for a persisted file also has the rows "the write raises (a full disk)" and
+     "the name is already taken" (A9: the P3-9 and P3-10 reviews accepted code that the adversary then
+     broke on exactly these).
    - Trial: before the design check, a Haiku spec linter quotes into the spec every DECISIONS
      entry whose subject the spec touches.
 3. **Worktree:**
