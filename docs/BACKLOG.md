@@ -301,7 +301,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   - an explicit `--ai-video` (new) or `--no-ai-video` switches, with a line saying so;
   - `--estimate` honours the record.
   - Tests: a rerun after `--no-ai-video` requests no Veo; an explicit `--ai-video` does.
-- [ ] P3-10 — Record redacted live responses as contract fixtures (N2)
+- [x] P3-10 — Record redacted live responses as contract fixtures (N2)
   Accept:
   - with `RECORD_LIVE=1`, every provider response is saved under `build/recorded/`, redacted
     (keys, headers, binary bodies stored as hash, length and head);

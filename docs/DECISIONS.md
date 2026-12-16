@@ -749,3 +749,44 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
     (AGENT_LEDGER A8).
 - **Not chosen:** a lower `TARGET_LUFS`; two-pass `loudnorm` (D28).
 - **For P2-5:** keep `master_level.json`.
+
+**D33 — Live responses are recorded, redacted, only on request (P3-10; 2026-12-16).**
+- **What.** With `RECORD_LIVE=1` (default off), every response of the three HTTP stacks is saved as
+  one JSON file, `BUILD_DIR/recorded/<provider>/<UTC stamp>-<pid>-<counter>-<token>-<method>-<slug>.json`.
+  `tests/test_contract.py` replays hand-picked copies from `tests/fixtures/live/<provider>/` through
+  the real parsing code, below the SDKs (D30), and skips when there are none.
+- **Hooks, one per stack; recording off builds exactly what base built.**
+  - Anthropic: `llm.make_client` gives the SDK a `DefaultHttpxClient` with `event_hooks` (it keeps
+    the SDK's timeouts, limits and redirects). Preflight's client now comes from `make_client`.
+  - Google: `HttpOptions(client_args={"event_hooks": …})`, never `httpx_client`. Measured on
+    google-genai 2.25.0: retry and the timeout survive a caller's `httpx_client`, but
+    `follow_redirects=True` and `close()` do not; a redirecting Veo download then raised APIError 302
+    after the clip was paid for.
+  - ElevenLabs: `requests.*(…, **recorder.requests_kwargs("elevenlabs"))`, `{}` when off.
+    Preflight's host probes are not hooked.
+- **The hook never changes the call.** It reads the body first, outside any `try`, so a read
+  timeout reaches the SDK's retry unchanged. Everything after is inside `except Exception`: one
+  printed line (the exception type only) and the call goes on. Ctrl-C is never caught. No request,
+  retry, paid call or cache key is added or changed (D9, D10, D11).
+- **Redaction, two layers.**
+  - Structural: no request header; a response-header allowlist; URL query values redacted except
+    `alt` and `output_format`; the voice ID becomes `<voice_id>`; a host that is not the provider's
+    API host keeps no path (a signed download URL can carry a token there); the slug is built from
+    the redacted URL; binary bodies and long base64 strings become stubs (sha256, length, a 32-byte
+    head, blanked when the body holds a secret).
+  - Value scan: each configured secret (read from `config` at write time, never logged), stripped,
+    JSON-escaped, URL-encoded, and base64 at three alignments in both alphabets. A secret still found
+    once line breaks are removed (MIME-wrapped base64) means nothing is saved.
+- **Never replaced, never half.** A recording is written to a temp name that does not end in
+  `.json`, then hard-linked into place (`os.link` fails if the name is taken: the next counter is
+  tried, five attempts in all). No `os.replace`, no fallback: a disk without hard links gets the one
+  failure line. A killed write leaves only a `.partial` file, which every listing ignores.
+- **Off in `make check`.** conftest forces `config.RECORD_LIVE = False` per test and, only if
+  `llm._client` was built hooked at import, swaps in one plain client. It sets nothing at import, so
+  `RECORD_LIVE=1 make smoke` still records. Tests never put a real configured value into an
+  assertion's message, and their subprocesses get dummy keys only.
+- **Making fixtures.** `RECORD_LIVE=1` on the first preflight, voice sample and smoke (PLAN's resume
+  protocol): a second smoke re-buys everything. Veo is recorded only by a paid Veo run made anyway.
+  Every fixture is read by hand before it is committed.
+- **Not chosen:** `httpx_client=` for Google (above); `utils.atomic_output` for recordings (it
+  replaces, and its temp name ends in `.json`); turning recording off at conftest import.

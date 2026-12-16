@@ -1158,3 +1158,26 @@ DIVERGED:
   branch: nothing paid is at risk and the traceback names the path.
 
 NEXT — P3-7 round 2 (in review) and P3-10 (being implemented).
+
+## 2026-12-16 P3-10 accepted: live responses recorded, redacted, as contract fixtures (D33)
+- New `recorder.py`; hooks in `agents/llm.py`, `agents/google_client.py`, `agents/voice.py`,
+  `scripts/preflight.py`; `tests/test_recorder.py`, `tests/test_contract.py`,
+  `tests/test_adversary_p3_10.py`, `tests/netfakes.py`; README "Contract fixtures".
+- PLAN: `RECORD_LIVE=1` on the first preflight, voice sample and smoke.
+- DECISIONS: D33. BACKLOG: P3-10 ticked.
+
+CHECKED:
+- Review (Opus a5ebc): 13-shape leak sweep, no leak; one Warning (the test's own guard printed the
+  real key on failure), closed in fix round 1.
+- Adversary (Haiku): 3 real findings (a recording overwritten on a same-second same-pid restart; a
+  killed write's half file named `.json`; the import-time client still hooked offline), all closed;
+  the 3 tests fail on the round-1 code and pass now.
+- Mutations: 30 (round 1) and 17 (fix round) by the implementer, 32 and 16 by the reviewer.
+- `make check`: 800 passed, 9 skipped on the branch (contract tests, no fixtures yet); 862 passed,
+  9 skipped on auto/dev after the merge (797 + 65).
+
+ASSUMED — macOS not run (no hard-link or redirect difference expected).
+
+DIVERGED — none from the binding specs; the implementer's 4 small deviations were reviewed and kept.
+
+NEXT — P3-7 round 3 (in re-review), then P3-9.
