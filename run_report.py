@@ -183,7 +183,7 @@ class Run:
     def _veo(self) -> str:
         if self.allow_veo:
             return "allowed"
-        if self._veo_is_off() and self.veo_source == "recorded in the build":
+        if self._veo_is_off() and self.veo_source == "recorded in the build" and ai_video.available():
             return f"not allowed: {self._veo_off()} (rerun with --ai-video to allow it)"
         return f"not allowed: {self._veo_off()}"
 

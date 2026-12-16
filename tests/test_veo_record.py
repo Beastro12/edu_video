@@ -41,8 +41,8 @@ def a_scene(i, kind, description):
             "visual_type": kind, "visual_description": description}
 
 
-@pytest.fixture
-def film(monkeypatch, tmp_path, media):
+@pytest.fixture(name="film")
+def film_fixture(monkeypatch, tmp_path, media):
     """pipeline.main() end to end on two Veo scenes and a still, assembly and QA stood in for. Counts every
     `generate_videos` (veos) and every image request (images)."""
     still = (media / "still.png").read_bytes()
@@ -407,9 +407,10 @@ def test_the_record_is_written_atomically_so_a_crash_in_the_write_leaves_the_old
 
     monkeypatch.setattr(Path, "write_text", dies)
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(SystemExit) as stop:  # P3-9 fix 1: said in words, not a traceback
         film.run("--ai-video")
 
+    assert stop.value.code == 1
     monkeypatch.setattr(Path, "write_text", real)
     assert stat_of(path) == before, "the old record is whole"
     assert [p.name for p in film.work.iterdir() if config.VEO_FILE in p.name] == [config.VEO_FILE], "no half file left"
@@ -523,8 +524,8 @@ def test_the_report_with_off_and_no_key_names_the_record_and_the_missing_key_and
     film.run()
 
     report = film.report()
-    assert header_models(report).endswith("(not allowed: recorded in the build; no GOOGLE_API_KEY either "
-                                          "(rerun with --ai-video to allow it))")
+    assert header_models(report).endswith("(not allowed: recorded in the build; no GOOGLE_API_KEY either)"), \
+        "without a key --ai-video alone would not allow Veo: no hint in the header (the next step names both)"
     steps = [s for s in next_steps(report) if "not allowed" in s]
     assert steps == ["- 2 ai_video scenes did not get Veo because it was not allowed (recorded in the build; "
                      "no GOOGLE_API_KEY either); rerun with --ai-video to use Veo (it costs money) and add "
