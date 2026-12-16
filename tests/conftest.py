@@ -111,6 +111,16 @@ def fake_ffmpeg(cmd, cwd=None, encodes=None):
     Path(cmd[-1]).write_bytes(b"clip")
 
 
+_PLAIN_LLM_CLIENT = []
+
+
+def _plain_llm_client(llm):
+    """One un-hooked Anthropic client for the whole session (built while RECORD_LIVE is off)."""
+    if not _PLAIN_LLM_CLIENT:
+        _PLAIN_LLM_CLIENT.append(llm.make_client())
+    return _PLAIN_LLM_CLIENT[0]
+
+
 class PaidCallInOfflineTest(BaseException):
     """Not an Exception: the pipeline's fallbacks catch Exception, and must not hide this."""
 
@@ -134,6 +144,11 @@ def offline(request, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "BUILD_DIR", str(tmp_path / "build"))
     monkeypatch.setattr(config, "STYLE", "calm")  # VISUAL_STYLE in .env must not change what a test sees
     monkeypatch.setattr(config, "RECORD_LIVE", False)  # an exported RECORD_LIVE=1 must not change `make check` (P3-10)
+    llm = sys.modules.get("agents.llm")
+    if llm is not None and any(llm._client._client.event_hooks.values()):
+        # llm builds its module client at import, so an exported RECORD_LIVE=1 hooked it: the offline run gets a
+        # plain one, built as at base. (The other clients, google_client, voice and preflight, are made per call.)
+        monkeypatch.setattr(llm, "_client", _plain_llm_client(llm))
     monkeypatch.setattr(requests.Session, "request", blocked)  # requests.post and friends
     monkeypatch.setattr(requests, "post", blocked)
     monkeypatch.setattr(anthropic.resources.messages.Messages, "create", blocked)  # any client

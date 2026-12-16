@@ -30,15 +30,18 @@ import json
 import math
 import os
 import re
+import secrets
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, quote_plus, urlsplit
 
 import config
-from utils import atomic_output, log
+from utils import log
 
-PROVIDERS = ("anthropic", "google", "elevenlabs")
+PROVIDER_HOSTS = {"anthropic": "api.anthropic.com", "google": "generativelanguage.googleapis.com",
+                  "elevenlabs": "api.elevenlabs.io"}   # a response from any other host (a redirect to a signed download) keeps no path
+ATTEMPTS = 5                   # names tried for one recording before the save is given up
 MIN_SECRET = 8                 # a configured secret shorter than this is not scanned for
 MIN_FORM = 6                   # nor is a derived (base64) form shorter than this
 STUB_MIN_CHARS = 512           # a JSON string this long and entirely base64 alphabet is stored as a stub
@@ -53,6 +56,7 @@ _VOICE_PATH = re.compile(r"(/(?:text-to-speech|voices)/)[^/?#]+")
 
 _counter = itertools.count(1)   # process-wide: in_parallel threads record at once
 _counter_lock = threading.Lock()
+_TOKEN = secrets.token_hex(4)   # one per process: a restart under the same pid in the same second names its files differently
 
 
 # --- Where it hooks -----------------------------------------------------------------------------
@@ -60,6 +64,8 @@ _counter_lock = threading.Lock()
 def httpx_hooks(provider: str) -> dict:
     """httpx `event_hooks` for `provider` (works for httpx and httpx2): {"response": [hook]}, or {} when
     recording is off, so a client built then is built exactly as without the recorder."""
+    if provider not in PROVIDER_HOSTS:
+        raise ValueError(f"unknown provider {provider!r}")
     if not config.RECORD_LIVE:
         return {}
 
@@ -85,6 +91,8 @@ def httpx_hooks(provider: str) -> dict:
 def requests_kwargs(provider: str) -> dict:
     """Extra keyword arguments for a `requests` call: {"hooks": {"response": [hook]}}, or {} when recording
     is off, so the call gets exactly the arguments it has without the recorder."""
+    if provider not in PROVIDER_HOSTS:
+        raise ValueError(f"unknown provider {provider!r}")
     if not config.RECORD_LIVE:
         return {}
 
@@ -156,9 +164,12 @@ def scrub(text: str, forms: list[str]) -> str:
 
 def redact_url(url: str, provider: str) -> str:
     """The URL without anything that could be a secret: allowlisted query names keep their value, every
-    other value is `<redacted>`; an ElevenLabs path's voice id is `<voice_id>`."""
+    other value is `<redacted>`; an ElevenLabs path's voice id is `<voice_id>`; the path of a host that is not
+    the provider's API (a redirect) is `<redacted>`."""
     parts = urlsplit(url)
     path = _VOICE_PATH.sub(r"\1<voice_id>", parts.path) if provider == "elevenlabs" else parts.path
+    if parts.hostname != PROVIDER_HOSTS[provider]:
+        path = "/" + REDACTED  # not the API: a signed download URL can carry a token in its path
     query = []
     for item in parts.query.split("&") if parts.query else []:
         name, _, value = item.partition("=")
@@ -244,11 +255,34 @@ def _save(provider: str, method: str, url: str, status: int, headers, request_bo
               "request": _body(request_body, None, forms, keep_binary_stub=False),
               "response": _body(response_body, headers.get("content-type"), forms, keep_binary_stub=True)}
     text = scrub(json.dumps(record, indent=2, ensure_ascii=False), forms)
+    # A secret spread over MIME-wrapped base64 lines (or over JSON-escaped line breaks) is missed above, and the
+    # replacements could not be mapped back: refuse to save it.
+    flat = text.replace("\\n", "").replace("\\r", "").replace("\n", "").replace("\r", "")
+    if any(f in flat for f in forms):
+        raise ValueError("a secret is spread over line breaks")
     json.loads(text)  # a secret that stood outside a string could have broken it: then nothing is saved
     slug = re.sub(r"[^A-Za-z0-9]+", "-", urlsplit(clean_url).path).strip("-")[:80]  # from the REDACTED path
-    with _counter_lock:
-        n = next(_counter)
+    _write(provider, method, slug, text)
+
+
+def _write(provider: str, method: str, slug: str, text: str) -> None:
+    """Put a recording in place WITHOUT replacing anything (a paid answer is never overwritten): write a temp
+    file whose name does not end in .json (a `*.json` copy step never takes a half file), then `os.link` it to
+    its name, which fails if the name is taken: then the next counter value is tried. Never os.replace."""
+    folder = Path(config.BUILD_DIR) / config.RECORDED_DIR / provider
+    folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    out = Path(config.BUILD_DIR) / config.RECORDED_DIR / provider / f"{stamp}-{os.getpid()}-{n:05d}-{method}-{slug}.json"
-    with atomic_output(out) as tmp:
-        tmp.write_text(text, encoding="utf-8")
+    for _ in range(ATTEMPTS):
+        with _counter_lock:
+            n = next(_counter)
+        final = folder / f"{stamp}-{os.getpid()}-{n:05d}-{_TOKEN}-{method}-{slug}.json"
+        tmp = final.with_name(f"{final.name}.partial-{os.getpid()}-{threading.get_ident()}-{_TOKEN}")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.link(tmp, final)
+            return
+        except FileExistsError:
+            continue
+        finally:
+            tmp.unlink(missing_ok=True)
+    raise FileExistsError(f"{ATTEMPTS} names were taken")
