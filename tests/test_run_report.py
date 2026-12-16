@@ -189,6 +189,7 @@ def make_film(monkeypatch, tmp_path, media):
             return SimpleNamespace(done=True, error=None, response=SimpleNamespace(generated_videos=videos))
 
     def get_script(topic, minutes, work, skip_critic, brief=None):
+        pipeline._stamp_brief(work, brief)  # as the real one does: the stamp, and the brief kept in step (P1-23)
         if (work / "script.json").exists():
             return load_json(work / "script.json")
         ledger.record("anthropic", config.CLAUDE_MODEL, {"input_tokens": 1200, "output_tokens": 800},
