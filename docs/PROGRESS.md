@@ -1327,3 +1327,33 @@ replace a link to a folder instead of refusing it, because replacing the link ne
 target.
 
 NEXT — P1-23 (brief.key odd shapes), then the next-stop notes for Pietro.
+
+## 2026-12-16 P1-23 accepted: brief.key and the kept brief.md (odd shapes; kept in step by construction)
+- Either file in an odd shape (a folder, a link to a folder, a FIFO, a link to nothing or a loop,
+  non-UTF-8) is one line, exit 2, before anything is made, `--estimate` included.
+- `_stamp_brief` keeps brief.md in step with brief.key. A stale brief.md is removed at a restamp, and the
+  brief is kept right after the stamp, not after the whole script.
+- A stamped build never silently goes briefless. This changes D23's scenario 8 on purpose, and
+  NEEDS_PIETRO says so.
+- The printed restore command is shell-quoted and printed alone on the last line.
+- Merged as one commit, fa0bc08: the total diff of wip/p1-23 (6872d25, f905e38, fcb83c9, 022da64)
+  against its base 31d8829.
+- Specs: docs/specs/P1-23.md (E1–E8) and P1-23_fix1.md (E1–E7).
+- DECISIONS: a D23 amendment.
+- BACKLOG: P1-23 ticked; P1-24 is new (the review's leftovers, none Critical).
+
+CHECKED:
+- **Review a0bc8, round 1:** NEEDS FIX. C1 reproduced: following the printed command wrote chapters with
+  the wrong brief.
+- **Review a0bc8, re-review:** ACCEPT. C1 closed, probed the other way round: the stale state is now
+  unreachable, and a pasted command restores the right key.
+- **Adversary a0796:** 3 of 3 real findings. All three are now tests, committed and passing.
+- **Implementer:** 15 + 17 mutations killed. Pinned-test changes each come with a reason.
+- **`make check`:** 1615 passed on wip/p1-23; 1615 passed, 9 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs. All deviations were reviewed and kept. One process slip is in the
+ledger: I started the acceptance suite with `&`, then stopped it and reran it properly.
+
+NEXT — P1-24 (small), then the remaining open items in BACKLOG.

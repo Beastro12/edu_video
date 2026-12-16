@@ -303,9 +303,13 @@ docs/PROGRESS.md):
 - **P1-20, a record in an odd shape** (a folder, a pipe, a broken link, non-UTF-8 text) is one line, never a
   traceback or a hang. A link that one build's record made into another's is replaced, so one build can't flip
   another's Veo choice.
+- **P1-23, the brief's stamp (`brief.key`) and the kept `brief.md` stay in step**, and a stamped build never
+  silently drops its brief. **One deliberate change to D23 (scenario 8):** a build whose script you deleted
+  now goes on with its kept brief. To start over *without* a brief, also delete `brief.key` and `brief.md`
+  (the refusal message lists them).
 
 **For you:**
-1. **Delete the merged work branches** (only you delete branches): `wip/hygiene`, `wip/p1-14`, `wip/p1-20`,
+1. **Delete the merged work branches** (only you delete branches): `wip/hygiene`, `wip/p1-14`, `wip/p1-20`, `wip/p1-23`,
    `wip/p2-8`, `wip/p3-10`, `wip/p3-7`, `wip/p3-8`, `wip/p3-9`. Everything on them is on `auto/dev`.
 2. **One edit to CLAUDE.md, yours to keep or revert.** At P3-9's acceptance (481c062) I added `--ai-video` to the
    command line under "Commands": `[--no-ai-video | --ai-video]`. No hard rule forbids it, but an earlier note

@@ -494,6 +494,42 @@ and the critic the same markdown brief: verified facts with their sources, and h
   - The deleter still quietly unlinks a FIFO or a link.
   - `brief.key` has the same odd shapes: BACKLOG P1-23.
 
+- **P1-23 amendment (2026-12-16): `brief.key` and the kept `brief.md`, odd shapes, and kept in step by construction.**
+  - **Odd shapes.** Both files are read by `pipeline._read_record` (P1-20). Main checks them right
+    after the `ai_video` read and before `--brief` is opened, `--estimate` and first runs included. A
+    folder, a link to a folder, a FIFO or device, a link to nothing or a loop, or non-UTF-8 text gives one
+    message naming the file: exit 2, before anything is made. The writers (`_stamp_brief`, `keep_brief`)
+    refuse a folder or FIFO with `RecordInTheWay` (exit 1, nothing bought), and always replace a link with
+    a regular file.
+  - **brief.md follows brief.key, always.** `_stamp_brief` keeps the pair in step:
+    - after the conflict check (a refused run changes nothing), a changed stamp first removes a
+      `brief.md` that is not this run's brief, then writes the stamp;
+    - on every run with a brief, `brief.md` is kept right then, not after the whole script;
+    - so a `brief.md`, when present, is the brief of the current stamp. This replaces "a brief left
+      behind by an abandoned run" above, since such a brief is removed when the stamp changes;
+    - a no-brief stamp leaves no `brief.md`.
+  - **A stamped build never goes briefless silently. This amends scenario 8 on purpose.**
+    - A run without `--brief` on a build whose `brief.key` holds a real key takes the kept brief, whether
+      or not a script exists.
+    - With no kept brief, it is refused (exit 2) before anything is made, `--estimate` included. It
+      writes no run report, so run_report.md's Brief line stays as evidence. The message says "rerun with
+      --brief <the topic's brief.md>"; only while no script exists does it add "or delete brief.key".
+    - To write a script without a brief, delete the script files, `brief.key` and `brief.md`. The
+      conflict refusal now lists all of them.
+    - `none` means a build with no `brief.key` (builds from before briefs, or both files deleted by
+      hand) or one stamped `none`.
+  - **A `brief.md` with no `brief.key`** is refused whether or not a script exists; the code never makes
+    one. There is one way out: check that run_report.md's Brief line shows the printed key, then restore
+    the stamp with the printed command. "Delete brief.md" is not offered, because it dropped a real brief.
+  - **The printed command** is quoted for a shell (`shlex.quote`, with the brief's path as a Python
+    literal). It reads the brief as utf-8-sig, as `kept_brief` does, and is printed last, alone on its
+    line, so a pasted line is exactly the command. No way out says to write into the odd file. A seed
+    folder's odd `brief.key` says "re-review the chapters, then delete it and write the key into a new
+    file".
+  - **The other readers never raise or block.** `utils.kept_brief` returns None for an odd shape.
+    `make_pilot` says "the pilot's brief.md or brief.key can't be read (…)". `metadata.brief_sources`
+    prints one line.
+
 **D24 — One lock file of exact versions, made with `pip freeze` on Linux / Python 3.11; `make
 check` also checks the installed versions (P1-11; 2026-10-14).**
 - `requirements.lock` pins all 68 packages of the environment the tests pass in, dev tools

@@ -383,12 +383,24 @@ it); batch mode waits for one verified live film.
 - [x] P1-22 — `make check` fails on a duplicate BACKLOG or DECISIONS id (AGENT_LEDGER A9)
   112ed97 reused P1-19 unnoticed for a day. Accept: a test lists every `P<n>-<m> —` item id and every
   `D<n> —` heading and fails, naming both lines, on a repeat; it passes on the current files.
-- [ ] P1-23 — `brief.key`'s odd shapes (P1-20 design check E7, 2026-12-16)
+- [x] P1-23 — `brief.key`'s odd shapes (P1-20 design check E7, 2026-12-16)
   `_recorded_brief` (pipeline.py:64-68) and `kept_brief` (utils.py:116-121): a folder or non-UTF-8 text gives
   a traceback at main:897; a FIFO hangs; a dangling or looping link silently reads as "no brief", so a rerun
   without --brief treats a briefed build as unbriefed and `_stamp_brief` stamps it "none" (silently wrong
   content: the brief's Sources drop out of the description). Shared with make_pilot. Accept: each shape is
   one line (a usage error, or make_pilot's Refusal), never a hang, a traceback or a silent "none"; tests per shape.
+- [ ] P1-24 — P1-23 review's leftovers (a0bc8, 2026-12-16; none Critical)
+  - Two test gaps, shown by surviving mutants:
+    - N6: a hand-placed brief.md that starts with a BOM; the key in the E1 message must equal what the
+      printed command writes;
+    - N10: `_recorded_seed`'s reject line must be a single line.
+  - Wording:
+    - "check run_report.md's Brief line" → "the last run's Brief line";
+    - deviation 6's refusal should add "(or rerun with --brief <work>/brief.md to use this one)".
+  - make_pilot `find_source` reads `topics/*/brief.md` with `read_text` (scripts/make_pilot.py:~536), so a
+    FIFO there hangs. This predates P1-23.
+  - Accept: two tests, each failing on its mutant; the two wordings; `find_source` uses
+    `read_regular_text`.
 - [x] P2-3 — Structured run log and a `run_report.md` per video (costs, timings, QA,
   fallbacks used).
   Accept (2026-10-14): every run past argument parsing writes `build/<slug>/run_report.md`,
