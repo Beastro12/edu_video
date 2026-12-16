@@ -347,7 +347,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   - `redact(text)[:N]` at each site;
   - a test puts a long key across each cut and finds no 8-character run of it in the output;
   - an AST check flags a slice of `str(...)` or `.text` that is not wrapped in `redact`.
-- [ ] P1-17 — Test-order leak: test_qa's `healthy` fixture sets `assembly.W`/`H` directly (P2-8)
+- [x] P1-17 — Test-order leak: test_qa's `healthy` fixture sets `assembly.W`/`H` directly (P2-8)
   `test_assembly.py::test_scene_format_is_normalised` fails when test_qa.py runs first in the
   same process. Accept: the fixture uses monkeypatch, and a test runs the pair in both orders.
 - [ ] P1-18 — Widen the genai AST guard (P0-8 review W1)
@@ -374,13 +374,13 @@ it); batch mode waits for one verified live film.
   P3-9 review: S1, a dangling symlink at `build/<slug>/ai_video` (or `style`) reads as no record
   (`path.exists()`); use `os.path.lexists` and refuse a non-regular file in one line. S4, a non-UTF-8
   or folder `style` record gives a traceback (`_recorded_style`); make it a usage error like `ai_video`.
-- [ ] P1-21 — Test-order leak: two `recording()` blocks exited out of order leave `ledger._film`/`_run` set
+- [x] P1-21 — Test-order leak: two `recording()` blocks exited out of order leave `ledger._film`/`_run` set
   (P3-9 review, 2026-12-16). `test_run_report.py::test_two_runs_of_one_build_each_keep_their_own_marker_until_they_end[A ends first]`
   then `test_budget.py::test_every_paid_call_is_logged_with_its_estimated_cost` fails (extra `film`/`run`
   keys); `make check`'s order hides it. Test-only: one process enters one `recording()`. Accept: the test
   (or an autouse fixture) restores `ledger._film`, `ledger._run`, `run_report._current`, and the pair runs
   in both orders.
-- [ ] P1-22 — `make check` fails on a duplicate BACKLOG or DECISIONS id (AGENT_LEDGER A9)
+- [x] P1-22 — `make check` fails on a duplicate BACKLOG or DECISIONS id (AGENT_LEDGER A9)
   112ed97 reused P1-19 unnoticed for a day. Accept: a test lists every `P<n>-<m> —` item id and every
   `D<n> —` heading and fails, naming both lines, on a repeat; it passes on the current files.
 - [ ] P1-23 — `brief.key`'s odd shapes (P1-20 design check E7, 2026-12-16)

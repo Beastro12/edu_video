@@ -538,3 +538,6 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | main | Opus | orchestrator (spec) | P3-8 fix 1 | — | needs fix | the S2 row was wrong (no `margin` key, not None); the W1b case killed nothing; the NaN test would have passed under its own mutation (`json.loads` accepts NaN) |
 | 2026-12-16 | acdb0 | Opus | design checker | P3-8 fix 1 | 2 | success | GO-with-changes E1–E4: the 3 test weaknesses above, plus S1's boundary cases |
 | 2026-12-16 | ab466 | Sonnet | implementer | P3-8 | 2 (fix) | success (orchestrator-reviewed) | 15 tests, 6 mutations killed, no deviations; 1314 passed |
+| 2026-12-16 | a8187 | Opus | design checker | P1-17/21/22 spec | 1 | success | GO-with-changes E1–E7: ran row 5 (reverse file order) on base, only the two known leaks; my planned end-of-test assert could not pass; the `_run` mutation would survive row 2 |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P1-17/21/22 | — | needs fix | a stale line number (run_report.py:43, read before P3-8 moved it to :51; against my own A9-addendum rule) and the impossible assert above |
+| 2026-12-16 | a8caa | Sonnet | implementer | P1-17/21/22 | 1 | success (orchestrator-reviewed) | 16 tests, 5 mutations killed; one usage-limit stop, resumed with nothing lost; 1330 passed; row 5 run by the orchestrator: 1330 passed in reverse order |

@@ -1267,3 +1267,26 @@ non-finite number as null). Pinned-test changes are all in tests/test_run_report
 the Audio entry in the section list, the Margin column in 3 tests, and two still notes.
 
 NEXT — P1-20, P1-21, P1-22, then the next-stop notes for Pietro (NEEDS_PIETRO).
+
+## 2026-12-16 P1-17, P1-21, P1-22 accepted: test hygiene
+- The autouse `offline` fixture puts back `ledger._film`, `ledger._run`, `run_report._current` and
+  `assembly.level_observer` after every test. test_qa's `healthy` restores `assembly.W`/`H` after its module.
+- `tests/test_docs_ids.py` fails on a repeated BACKLOG or DECISIONS id, or a malformed id line.
+- `tests/test_order_leaks.py` runs the two known leaky pairs, and a probe, in both orders in fresh processes.
+- Cherry-picked from wip/hygiene: edab837 (→ f4c295b). Spec: docs/specs/P1-17_P1-21_P1-22.md, with design check E1–E7.
+- BACKLOG: P1-17, P1-21, P1-22 ticked. No DECISIONS entry (tests only).
+
+CHECKED:
+- I read the 161-line diff against the spec.
+- Implementer: 5 mutations killed.
+- The whole suite in reverse file order, run by me: 1330 passed, 0 failed (the design checker had found exactly the 2
+  known failures there on the base).
+- `make check`: 1330 passed on wip/hygiene; 1330 passed, 9 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — the order tests take about 45 s, over the spec's 30 s. They were kept in subprocesses: an order leak needs a
+fresh interpreter to show. A nit was left as is: test_docs_ids reads the docs without `encoding="utf-8"`, which is
+harmless in a UTF-8 locale.
+
+NEXT — P1-20 fix round (in progress), then P1-23 (brief.key odd shapes), then the next-stop notes.
