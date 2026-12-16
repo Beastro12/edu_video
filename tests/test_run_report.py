@@ -404,7 +404,7 @@ def test_veo_switched_off_is_one_line_not_one_per_scene(film):
     steps = [line for line in sec["Next steps"].splitlines() if line.startswith("- ")]
     assert [s for s in steps if "not allowed" in s] == [
         "- 2 ai_video scenes did not get Veo because it was not allowed (--no-ai-video); "
-        "rerun without it to use Veo (it costs money)."]
+        "rerun with --ai-video to use Veo (it costs money)."]
     assert not [s for s in steps if s.startswith("- Scene 1 ") or s.startswith("- Scene 2 ")]
 
 
