@@ -499,8 +499,12 @@ class Run:
                                  f"cap (scene {scene}){unknown_boost}.")
                 else:
                     lines.append(f"Largest make-up boost: unknown{unknown_boost}.")
-            off, no_reading = [], []
+            off, no_reading, silent = [], [], []
             for i in sorted(levels):
+                measured = _number(levels[i].get("measured_lufs"))
+                if measured is not None and measured <= assembly.SILENT_LUFS:
+                    silent.append(i)  # nothing to level: _level_decision leaves it alone, so it is no miss of the target
+                    continue
                 reading = _number(levels[i].get("levelled_lufs"))
                 if reading is None:
                     no_reading.append(i)
@@ -509,6 +513,8 @@ class Run:
             said = f"Off target by more than {config.LEVEL_MAX_ERR_LU:g} LU: {', '.join(off) if off else 'none'}"
             said += f"; no levelled reading for scenes {', '.join(map(str, no_reading))}" if no_reading else ""
             lines.append(said + ". A narration that is not limited is taken as on target: its level is set, not measured.")
+            if silent:
+                lines.append(f"Silent (left as is): scenes {', '.join(map(str, silent))}.")
         m = self.master_level
         if m is None:
             lines.append("Master: not reached.")

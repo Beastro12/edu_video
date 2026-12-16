@@ -205,6 +205,63 @@ def test_the_numbers_of_the_spec_row_with_a_canned_decision():
         "its level is set, not measured."]
 
 
+def decision(measured, limited=False, levelled=None, gain=0.0):
+    return {"measured_lufs": measured, "true_peak_dbtp": -9.0, "gain_db": gain, "limited": limited,
+            "levelled_lufs": measured if levelled is None else levelled}
+
+
+def audio_of(*decisions):
+    run = run_report.Run(Path("unused"), "r", "t", None, None, True)
+    for i, d in enumerate(decisions, start=1):
+        run.observe_level("voice", i, d)
+    return run._audio_lines([SimpleNamespace(id=i) for i in range(1, len(decisions) + 1)])
+
+
+def test_silent_narrations_are_listed_on_their_own_line_and_are_not_off_target():
+    """S1: a narration at or under SILENT_LUFS is left alone by _level_decision, so it is no miss of the target and
+    the 'taken as on target' sentence stays true. Two of them; neither is counted as limited; no boost line."""
+    lines = audio_of(decision(-20.0, levelled=-18.0, gain=2.0), decision(-70.0), decision(-69.5), decision(-24.0, levelled=-18.0, gain=6.0))
+    assert lines[:4] == [
+        "Narrations limited: 0 of 4.",
+        "Off target by more than 0.5 LU: none. A narration that is not limited is taken as on target: its level is set, "
+        "not measured.",
+        "Silent (left as is): scenes 2, 3.",
+        "Master: not reached."]
+
+
+@pytest.mark.parametrize("measured, silent", [(-69.0, True), (-69.01, True), (-68.9, False), (-70.0, True)])
+def test_the_silence_boundary_is_the_one_level_decision_uses(measured, silent):
+    """The guard in assembly is `loudness > SILENT_LUFS`: exactly -69.0 is silent, -68.9 is not. Mutation: `<`."""
+    assert assembly.SILENT_LUFS == -69.0
+    lines = audio_of(decision(measured, levelled=-70.0 if silent else -20.0))  # a reading that is a miss if it counts
+    assert ("Silent (left as is): scenes 1." in lines) is silent
+    assert lines[1].startswith("Off target by more than 0.5 LU: " + ("none." if silent else "1 (-20 LUFS)."))
+
+
+def test_a_missing_or_non_finite_measurement_is_never_silent():
+    lines = audio_of({"gain_db": 0.0, "limited": False, "levelled_lufs": -70.0},
+                     {"measured_lufs": math.nan, "limited": False, "levelled_lufs": -70.0})
+    assert "Off target by more than 0.5 LU: 1 (-70 LUFS), 2 (-70 LUFS)." in lines[1]
+    assert not [line for line in lines if line.startswith("Silent")]
+
+
+def test_a_silent_narration_in_a_run_and_again_from_its_kept_level_file(film):
+    film.meter.scenes = {2: (-70.0, -90.0, 0.0), 3: (-70.0, -90.0, 0.0)}
+    film.run()
+    first = lines_of(film.sec()["Audio"])
+    assert first[0] == "Narrations limited: 0 of 3."
+    assert "Silent (left as is): scenes 2, 3." in first and first[1].startswith("Off target by more than 0.5 LU: none.")
+    assert not any("Largest make-up boost" in line for line in first)
+    reads = list(film.meter.readings)
+    film.run()  # every level now comes from level_*.json
+    assert film.meter.readings == reads and lines_of(film.sec()["Audio"]) == first
+
+
+def test_no_silent_line_when_nothing_is_silent(film):
+    film.run()
+    assert "Silent" not in film.sec()["Audio"]
+
+
 def test_two_scenes_with_one_narration_are_two_narrations(film):
     """voice.cache_path hashes only the text, so two scenes that say the same thing share one file (E2): the
     report counts scenes, and n is the scene count."""
@@ -543,6 +600,36 @@ def test_a_stop_during_the_estimate_is_a_stop_before_the_script_stage_and_says_i
     assert sec["Audio"].strip().startswith("Not reached") and film.work.joinpath("run_report.md").exists()
 
 
+@pytest.mark.parametrize("ledger_eur, shown", [
+    (0.998, "(+0% of the estimate)"),   # −0.2%: rounds to nothing, so no minus sign
+    (1.002, "(+0% of the estimate)"),
+    (0.994, "(−1% of the estimate)"),   # −0.6%: the minus stays
+    (1.006, "(+1% of the estimate)"),
+    (0.0, "(−100% of the estimate)"),
+])
+def test_a_percentage_that_rounds_to_zero_is_never_minus_zero(ledger_eur, shown, tmp_path):
+    """W1: through the report's own line, from a canned estimate and ledger rows. Mutation: the sign taken from the
+    unrounded number (`-0%`), and one that drops every minus sign."""
+    run = run_report.Run(tmp_path, "r", "t", None, None, True)
+    run.estimate = run_report.Estimate({"claude": 1.0}, {"claude": 2.0})
+    line = run._estimate_lines([{"provider": "anthropic", "est_cost_eur": ledger_eur}])[0]
+    assert line.endswith(f"{shown}.") and "−0%" not in line and "-0%" not in line
+
+
+def test_the_accepted_attempt_is_its_position_in_the_log_not_the_last_attempt(tmp_path, monkeypatch):
+    """W2: a hand-written log of three attempts, the second accepted. Mutation: the last attempt's position."""
+    monkeypatch.setattr(config, "STILL_REVIEW_RETRIES", 2)
+    log = {"accepted": "b.png", "done": True,
+           "attempts": [{"still": "a.png", "ok": False, "problems": ["x"]}, {"still": "b.png", "ok": True, "problems": []},
+                        {"still": "c.png", "ok": False, "problems": ["y"]}]}
+    save_json(tmp_path / "review_x.json", log)
+    run = run_report.Run(tmp_path, "r", "t", None, None, True)
+    row = run_report.SceneRow(1, "c1", "still", "still", review="review_x.json")
+    run._read_review(row)
+    assert row.log is not None and row.log_error is None
+    assert run._still_note(row) == "still: accepted on attempt 2 of 3"
+
+
 @pytest.fixture
 def sigint_raises():
     """Python's own SIGINT handler (a process started in the background inherits SIGINT ignored)."""
@@ -825,6 +912,26 @@ def test_a_silent_films_true_peak_has_no_margin_and_qa_json_is_valid_json(monkey
     written = json.loads((tmp_path / "qa.json").read_text(), parse_constant=strict)
     assert written["checks"]["true_peak"]["value"] is None and "margin" not in written["checks"]["true_peak"]
     assert written["checks"]["loudness"]["margin"] == report["checks"]["loudness"]["margin"]
+
+
+def test_a_nan_loudness_has_no_margin_and_qa_json_is_still_strict_json(monkeypatch, tmp_path):
+    """S2: NaN is not a number either: a failed check, no `margin` key, a null value in qa.json (no `NaN`)."""
+    monkeypatch.setattr(qa, "loudness", lambda p: (math.nan, -3.0))
+    (tmp_path / "script.json").write_text(json.dumps({"scenes": [{"narration": "a b c"}]}))
+    (tmp_path / "manifest.json").write_text(json.dumps({"scenes": [{"clip": "c.mp4"}]}))
+    monkeypatch.setattr(qa, "video_duration", lambda p: 5.0)
+    monkeypatch.setattr(qa, "check_ducking", lambda f: qa.check(True, None, "≥ 6.0 dB", "skipped: no music bed"))
+    monkeypatch.setattr(qa, "check_black", lambda f: qa.check(True, [], "no black"))
+    monkeypatch.setattr(qa, "check_crossfades", lambda w: qa.check(True, [], "silent"))
+    report = qa.run_qa(tmp_path / "film.mp4")
+    assert report["checks"]["loudness"]["passed"] is False and "margin" not in report["checks"]["loudness"]
+
+    def strict(constant):
+        raise AssertionError(f"qa.json holds {constant}")
+
+    written = json.loads((tmp_path / "qa.json").read_text(), parse_constant=strict)
+    assert written["checks"]["loudness"]["value"] is None and "margin" not in written["checks"]["loudness"]
+    assert written["checks"]["true_peak"]["margin"] == 2.0 and written["passed"] is False
 
 
 # --- 3. the report's QA table: the Margin column and the closest check ----------------------------------------------
