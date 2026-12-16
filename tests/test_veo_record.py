@@ -392,6 +392,27 @@ def test_a_run_stopped_in_the_script_stage_keeps_the_record_it_wrote_and_its_mar
     assert film.record() == OFF
 
 
+def test_the_record_is_written_atomically_so_a_crash_in_the_write_leaves_the_old_record_whole(film, monkeypatch):
+    path = film.set_record(OFF)
+    before = stat_of(path)
+    real = Path.write_text
+
+    def dies(self, text, *args, **kwargs):
+        if config.VEO_FILE in self.name:
+            real(self, text[:1], *args, **kwargs)  # half of it is on disk, in whatever file the writer chose
+            raise OSError("disk full")
+        return real(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", dies)
+
+    with pytest.raises(OSError, match="disk full"):
+        film.run("--ai-video")
+
+    monkeypatch.setattr(Path, "write_text", real)
+    assert stat_of(path) == before, "the old record is whole"
+    assert [p.name for p in film.work.iterdir() if config.VEO_FILE in p.name] == [config.VEO_FILE], "no half file left"
+
+
 def test_a_run_that_is_on_by_default_writes_no_record_before_a_crash_either(film, monkeypatch):
     monkeypatch.setattr(pipeline, "get_script", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("died")))
 
