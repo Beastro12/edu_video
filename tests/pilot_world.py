@@ -324,10 +324,11 @@ class FakePilot:
             f"# Run report: pilot demo\n\n- **Film:** The demo film\n- **Outcome:** {outcome}\n- **Style:** {self.style}\n"
             "\n## Costs\n\n- **Outcome:** not this one\n", encoding="utf-8")
 
-    def marker(self, name="run-a", locked=True, text=None, age_ns=None) -> Path:
+    def marker(self, name="run-a", locked=True, text=None, age_ns=1_000_000_000) -> Path:
         """A run marker in running/, as mark_running leaves one. `locked` holds its flock from this test (a
         run in progress); unlocked is a run that was stopped. `age_ns` sets its mtime relative to run_report.md
-        (negative: older than the report). Its content is whatever `text` says: nothing reads it to decide."""
+        (default: a second newer, a run that began after the last report; negative: older; None: as written).
+        Its content is whatever `text` says: nothing reads it to decide."""
         folder = self.work / config.RUNNING_DIR
         folder.mkdir(exist_ok=True)
         path = folder / f"{name}.json"

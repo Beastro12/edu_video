@@ -3,7 +3,10 @@ cost (from the ledger, attributed to this film and this run), how long each stag
 scene ended up, what QA said and what to look at next. It is written in a `finally`, so a run that
 stops says where and why. Nothing is called to build it, and no key reaches it. Providers are
 faked at the HTTP boundary or by stand-ins, as in test_style.py."""
+import errno
+import fcntl
 import json
+import os
 import re
 import shutil
 import sys
@@ -781,3 +784,280 @@ def test_the_layout_and_the_numbers_with_a_fixed_clock(tmp_path, monkeypatch):
         "script": "3.0 s", "narration": "4.5 s", "visuals": "not reached", "scene clips": "not reached",
         "assembly": "not reached", "metadata": "not reached", "thumbnail": "not reached", "QA": "not reached",
         "Total": "9.5 s"}
+
+
+# --- the run marker (P3-7): one file per run in progress, held by a lock for the whole run -----------------
+
+def marker_files(work: Path) -> list[Path]:
+    return sorted((work / config.RUNNING_DIR).glob("*.json"))
+
+
+def is_held(path: Path) -> bool:
+    """Whether some other open file description holds a flock on the file (the question copy asks)."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def record(work: Path, **kw):
+    return run_report.recording(work, kw.get("topic", "A film"), None, None, allow_veo=True)
+
+
+@pytest.mark.parametrize("before", ["no running folder", "an empty running folder"])
+def test_a_run_marks_itself_before_anything_is_made_holds_the_marker_and_removes_it_when_it_ends(tmp_path, before):
+    work = tmp_path / "build" / "a-film"
+    if before == "an empty running folder":
+        (work / config.RUNNING_DIR).mkdir(parents=True)
+    with record(work) as run:
+        [marker] = marker_files(work)
+        assert marker.name == f"{run.run_id}.json"
+        info = json.loads(marker.read_text())
+        assert info["run"] == run.run_id and info["pid"] == os.getpid() and info["started"]
+        assert is_held(marker), "the run holds the lock of its marker the whole time"
+        assert not list((work / config.RUNNING_DIR).glob("*partial*")), "no half-made marker is left lying about"
+    assert (work / config.RUNNING_DIR).is_dir() and marker_files(work) == [], "its marker is gone, the folder stays"
+    assert (work / "run_report.md").exists()
+
+
+def test_the_marker_is_locked_while_it_still_has_its_partial_name_so_the_final_name_never_exists_unlocked(
+        tmp_path, monkeypatch):
+    work = tmp_path / "build" / "a-film"
+    seen = []
+    real = os.replace
+
+    def spy(src, dst, *a, **k):
+        if config.RUNNING_DIR in Path(dst).parts:
+            seen.append((Path(src).name, Path(dst).name, is_held(Path(src))))
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", spy)
+    with record(work) as run:
+        pass
+    [(src, dst, held)] = seen
+    assert dst == f"{run.run_id}.json" and src.startswith(f"{run.run_id}.json.partial-"), "written under a .partial- name"
+    assert held, "locked before the rename: there is no moment when the final name exists unlocked"
+
+
+def test_the_marker_is_written_whole_and_synced_before_it_gets_its_name(tmp_path, monkeypatch):
+    work = tmp_path / "build" / "a-film"
+    seen = []
+    real = os.replace
+
+    def spy(src, dst, *a, **k):
+        if config.RUNNING_DIR in Path(dst).parts:
+            seen.append(json.loads(Path(src).read_text()))
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", spy)
+    with record(work) as run:
+        pass
+    assert seen[0]["run"] == run.run_id
+
+
+def test_a_marker_a_stopped_run_left_is_not_touched_by_a_new_run_and_the_new_run_removes_only_its_own(tmp_path):
+    work = tmp_path / "build" / "a-film"
+    old = work / config.RUNNING_DIR / "old-run.json"
+    old.parent.mkdir(parents=True)
+    old.write_text("left by a run that was killed")
+    with record(work) as run:
+        assert set(marker_files(work)) == {old, work / config.RUNNING_DIR / f"{run.run_id}.json"}
+        assert not is_held(old)
+    assert marker_files(work) == [old] and old.read_text() == "left by a run that was killed"
+
+
+@pytest.mark.parametrize("first_to_end", ["B", "A"], ids=["B ends first (W1)", "A ends first"])
+def test_two_runs_of_one_build_each_keep_their_own_marker_until_they_end(tmp_path, first_to_end):
+    work = tmp_path / "build" / "a-film"
+    a, b = record(work), record(work)
+    run_a = a.__enter__()
+    run_b = b.__enter__()
+    first, second = (b, a) if first_to_end == "B" else (a, b)
+    kept = run_a if first_to_end == "B" else run_b
+    first.__exit__(None, None, None)
+    [left] = marker_files(work)
+    assert left.name == f"{kept.run_id}.json" and is_held(left), "the run still going keeps its marker, held"
+    second.__exit__(None, None, None)
+    assert marker_files(work) == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), KeyboardInterrupt(), SystemExit(3), OSError("disk full")],
+                         ids=["RuntimeError", "KeyboardInterrupt", "SystemExit", "OSError"])
+def test_a_run_that_stops_for_any_reason_writes_its_report_and_then_takes_its_marker_away(tmp_path, error):
+    work = tmp_path / "build" / "a-film"
+    with pytest.raises(type(error)), record(work):
+        raise error
+    assert marker_files(work) == []
+    assert "stopped at" in run_report.last_outcome(work)
+
+
+def test_a_report_that_cannot_be_written_leaves_the_marker_unlocked_so_copy_cannot_trust_the_run_before(
+        tmp_path, monkeypatch, capsys):
+    work = tmp_path / "build" / "a-film"
+    no_disk(monkeypatch)
+    with record(work) as run:
+        pass
+    assert "could not write the run report" in capsys.readouterr().out
+    [marker] = marker_files(work)
+    assert marker.name == f"{run.run_id}.json", "left behind"
+    assert not is_held(marker), "its lock went with the descriptor: nobody holds a run that ended"
+
+
+def test_write_says_whether_the_report_was_written(tmp_path, monkeypatch):
+    work = tmp_path / "build" / "a-film"
+    work.mkdir(parents=True)
+    run = run_report.Run(work, "r1", "A film", None, None, True)
+    assert run.write() is True
+    no_disk(monkeypatch)
+    assert run.write() is False
+
+
+def test_a_marker_that_cannot_be_removed_is_said_and_never_hides_the_runs_own_error(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "build" / "a-film"
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if config.RUNNING_DIR in Path(path).parts and str(path).endswith(".json"):
+            raise PermissionError(errno.EACCES, "not allowed")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(RuntimeError, match="the run's own error"), record(work) as run:
+        raise RuntimeError("the run's own error")
+    out = capsys.readouterr().out
+    assert "could not remove" in out and f"{run.run_id}.json" in out and "safe to delete" in out
+    [marker] = marker_files(work)
+    assert not is_held(marker), "the descriptor is closed even though the unlink failed"
+
+
+def test_a_marker_stays_locked_until_it_is_unlinked(tmp_path, monkeypatch):
+    """Closing first would leave a moment with the name present, unlocked, and the run not yet gone."""
+    work = tmp_path / "build" / "a-film"
+    real, seen = os.unlink, []
+
+    def unlink(path, *a, **k):
+        if config.RUNNING_DIR in Path(path).parts and str(path).endswith(".json"):
+            seen.append(is_held(Path(path)))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with record(work):
+        pass
+    assert seen == [True]
+
+
+def test_a_disk_that_cannot_lock_files_does_not_stop_the_run_which_says_so(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "build" / "a-film"
+
+    def no_locks(fd, how):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    with record(work) as run:
+        [marker] = marker_files(work)
+        assert marker.name == f"{run.run_id}.json", "the marker is still written, unlocked"
+    assert capsys.readouterr().out.count("this disk cannot lock files") == 1
+    assert marker_files(work) == [] and (work / "run_report.md").exists()
+
+
+def test_the_markers_descriptor_is_not_inheritable_so_a_child_cannot_keep_a_run_locked(tmp_path):
+    work = tmp_path / "build" / "a-film"
+    fd = run_report.mark_running(work, "r1")
+    try:
+        assert os.get_inheritable(fd) is False
+    finally:
+        run_report.clear_running(work, "r1", fd, wrote=True)
+    assert marker_files(work) == []
+
+
+def test_the_marker_uses_flock_and_not_lockf(tmp_path, monkeypatch):
+    """lockf does not conflict inside one process, and any close of any descriptor of the file drops it."""
+    work = tmp_path / "build" / "a-film"
+    used = []
+    monkeypatch.setattr(fcntl, "lockf", lambda *a, **k: used.append("lockf"))
+    fd = run_report.mark_running(work, "r1")
+    marker = work / config.RUNNING_DIR / "r1.json"
+    try:
+        other = os.open(marker, os.O_RDONLY)
+        os.close(other)  # a lockf lock would be gone now; a flock is not
+        assert is_held(marker) and used == []
+    finally:
+        run_report.clear_running(work, "r1", fd, wrote=True)
+
+
+@pytest.mark.parametrize("kind", ["a file", "a link to a folder", "a dangling link"])
+def test_a_running_that_is_not_a_folder_stops_the_run_before_its_report_and_writes_nothing_through_it(
+        tmp_path, kind):
+    work = tmp_path / "build" / "a-film"
+    work.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    running = work / config.RUNNING_DIR
+    if kind == "a file":
+        running.write_text("in the way")
+    else:
+        running.symlink_to(elsewhere if kind == "a link to a folder" else tmp_path / "missing")
+    with pytest.raises(RuntimeError, match="running is not a folder; remove it, then run again"):
+        with record(work):
+            pytest.fail("the run must not start")
+    assert not (work / "run_report.md").exists(), "no report: the message is the whole output"
+    assert list(elsewhere.iterdir()) == [] and (running.is_symlink() or running.read_text() == "in the way")
+    assert ledger_lines() == []
+
+
+@pytest.mark.parametrize("kind", ["a file", "a link to a folder", "a dangling link", "a folder this user cannot write to"])
+def test_the_pipeline_refuses_a_running_that_is_in_the_way_as_a_usage_error_before_it_makes_anything(
+        film, tmp_path, capsys, monkeypatch, kind):
+    film.work.mkdir(parents=True)
+    running = film.work / config.RUNNING_DIR
+    if kind == "a file":
+        running.write_text("in the way")
+    elif kind == "a folder this user cannot write to":
+        running.mkdir()
+        real = os.access  # these tests run as root, for whom every folder is writable
+        monkeypatch.setattr(os, "access", lambda p, mode, **k: False if Path(p) == running else real(p, mode, **k))
+    else:
+        (tmp_path / "elsewhere").mkdir()
+        running.symlink_to(tmp_path / "elsewhere" if kind == "a link to a folder" else tmp_path / "missing")
+    with pytest.raises(SystemExit) as stopped:
+        film.run()
+    assert stopped.value.code == 2, "a usage error, not a traceback"
+    err = capsys.readouterr().err
+    assert str(running) in err and "run again" in err
+    assert not (film.work / "script.json").exists() and not (film.work / "run_report.md").exists()
+    assert ledger_lines() == []
+
+
+def test_the_pipelines_run_has_a_marker_while_it_works_and_none_after(film, monkeypatch):
+    seen = []
+    real = pipeline.get_script
+
+    def spy(*args, **kwargs):
+        seen.append([(m.name, is_held(m)) for m in marker_files(film.work)])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "get_script", spy)
+    film.run()
+    [[(name, held)]] = seen
+    assert name.endswith(".json") and held
+    assert marker_files(film.work) == [] and "finished" in run_report.last_outcome(film.work)
+
+
+@pytest.mark.parametrize("where", ["title", "topic"])
+def test_a_newline_in_a_title_or_a_topic_cannot_forge_the_outcome_line(tmp_path, where):
+    work = tmp_path / "build" / "a-film"
+    forged = "x\n- **Outcome:** finished"
+    with pytest.raises(RuntimeError), record(work, topic=forged if where == "topic" else "A film") as run:
+        if where == "title":
+            run.script = {"title": forged}
+        raise RuntimeError("it stopped")
+    outcome = run_report.last_outcome(work)
+    assert outcome.startswith("stopped at") and outcome not in run_report.FINISHED
+    header = (work / "run_report.md").read_text().split("\n## ", 1)[0]
+    assert header.count("\n- **Outcome:**") == 1, "only the run's own Outcome starts a line"

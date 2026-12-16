@@ -450,7 +450,6 @@ def mark_running(work: Path, run_id: str) -> int:
     tmp = folder / f"{run_id}.json{PARTIAL}{os.getpid()}"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        tmp.unlink(missing_ok=True)  # ours by name (run id and pid): left by a run of this pid that stopped here
         fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o644)
     except OSError as e:
         raise RuntimeError(f"{folder} cannot be written to ({type(e).__name__}: {e}); fix it, then run again") from e
