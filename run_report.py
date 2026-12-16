@@ -612,9 +612,9 @@ def _number(x) -> float | None:
 
 
 def _signed(x: float, places: int) -> str:
-    """+1.20 / −0.30 with a true minus sign."""
+    """+1.20 / −0.30 with a true minus sign; what rounds to zero is +0, never −0."""
     text = f"{abs(x):.{places}f}"
-    return ("−" if x < 0 else "+") + text
+    return ("−" if x < 0 and float(text) else "+") + text
 
 
 def _margin(c: dict) -> float | None:
