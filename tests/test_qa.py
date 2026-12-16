@@ -29,8 +29,10 @@ def dark_scene(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def healthy(media, tmp_path_factory, dark_scene):
-    assembly.W, assembly.H = 320, 180
-    return build_film(tmp_path_factory.mktemp("healthy"), media, visuals={2: (dark_scene, "manim")})
+    with pytest.MonkeyPatch.context() as mp:  # P1-17: W/H go back after the module, not on to the next test file
+        mp.setattr(assembly, "W", 320)
+        mp.setattr(assembly, "H", 180)
+        yield build_film(tmp_path_factory.mktemp("healthy"), media, visuals={2: (dark_scene, "manim")})
 
 
 def failing(report):
