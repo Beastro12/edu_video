@@ -137,6 +137,12 @@ def offline(request, monkeypatch, tmp_path):
     ledger.stopping.clear()  # no test inherits another's stopped run
     ledger.interrupted.clear()
     monkeypatch.setattr(ledger, "_held", 0.0)
+    # P1-21: module state a test can set and leave behind (a recording() left out of order, an assembly observer).
+    # Setting each to its current value makes pytest put it back at teardown, whatever the test did inside.
+    import assembly
+    import run_report
+    for module, name in ((ledger, "_film"), (ledger, "_run"), (run_report, "_current"), (assembly, "level_observer")):
+        monkeypatch.setattr(module, name, getattr(module, name))
 
     def blocked(*args, **kwargs):
         raise PaidCallInOfflineTest("offline test reached a paid API without mocking it")
