@@ -386,6 +386,13 @@ point.
 4. **My review prompts (adopted):** no full-suite line. reviewer.md:39 stands; I run the suite at acceptance.
 5. **BACKLOG P1-22 (queued):** `make check` fails on a duplicate BACKLOG or DECISIONS id.
 
+**Addendum (after P3-8, same day).** My spec streak went on: P3-8's spec needed 10 amendments and its fix
+spec 4. All of them were caught at the design check, so none reached code. This is the design check
+working as meant (A5): the cost is one Opus round per spec, against a fix round per error. There is no new
+action. The pattern in my errors is facts about the code that I asserted without reading the line: the
+name key, the retime, the unit, the provider names. So when I write a spec, I name the file:line for
+each factual claim it makes about current code.
+
 ## Actions taken (2026-10-16)
 
 | From | Change | Where |
@@ -524,3 +531,10 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | af48b | Sonnet | implementer | P3-9 | 2 (fix) | success (orchestrator-reviewed) | all rows and E1–E9 tested; 12 mutations killed; 2 sound deviations (fixture alias for ruff F811; a round-1 pinned test now expects exit 1); 1237 passed |
 | 2026-12-16 | main | Opus | orchestrator (process) | BACKLOG | — | needs fix | 112ed97 reused P1-19; renumbered P1-20. Also: my P3-9 review prompt asked for a full suite against reviewer.md:39 |
 | 2026-12-16 | main | Opus | (analysis) | — | — | — | triggers: Opus reviewer/design-checker success streak, Haiku adversary ×3, orchestrator needs fix ×3 → A9 |
+| 2026-12-16 | a8e57 | Opus | design checker | P3-8 | 1 | success | GO-with-changes E1–E10 (one usage-limit stop, resumed): my spec keyed levels by narration name (shared between scenes), assumed a "retime" double count that no path makes, put duration in the wrong unit, and named providers that don't match the ledger |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P3-8 | — | needs fix | the 4 spec errors above, all caught at the design check; none reached code |
+| 2026-12-16 | ab466 | Sonnet | implementer | P3-8 | 1 | success | no Critical; 62 tests, 24 mutations killed; 12 deviations, all accepted; it refused to force-push a squash (auto mode) and said so; its first suite failed 36 signal tests from a nohup launch, which it diagnosed and reran |
+| 2026-12-16 | acdb0 | Opus | reviewer | P3-8 | 1 | success | ACCEPT: D9 probed byte-identical (3 observer modes × 3 clip kinds × fresh/kept); real SIGINT through the observer and the estimate; 18 own mutations, 5 survived → W1, W2, S1, S2 |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P3-8 fix 1 | — | needs fix | the S2 row was wrong (no `margin` key, not None); the W1b case killed nothing; the NaN test would have passed under its own mutation (`json.loads` accepts NaN) |
+| 2026-12-16 | acdb0 | Opus | design checker | P3-8 fix 1 | 2 | success | GO-with-changes E1–E4: the 3 test weaknesses above, plus S1's boundary cases |
+| 2026-12-16 | ab466 | Sonnet | implementer | P3-8 | 2 (fix) | success (orchestrator-reviewed) | 15 tests, 6 mutations killed, no deviations; 1314 passed |

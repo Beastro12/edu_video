@@ -866,3 +866,49 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
 - **Not chosen:** recording a default-on run (it would freeze today's default into every build);
   refusing a no-flag run on a build with no record (it would break the default for builds made before
   P3-9); carrying the record in `copy` (the printed flag is explicit); recording key availability.
+
+**D36 — The run report shows the levelling, the still attempts, the QA margins and the estimate (P3-8;
+2026-12-16).**
+- **Levels.**
+  - `assembly.level_observer` (kind "voice"/"master", scene id, decision) is called on the fresh and
+    the kept path of `voice_gain` and `master_level`. `recording` sets it and clears it in `finally`;
+    assembly never imports run_report.
+  - An observer's `Exception` is ignored. Ctrl-C and SystemExit pass through.
+  - `scene_id` never enters a key, a filter or a name (D9; probed byte-identical to the base).
+  - Levels are keyed by scene id, because two scenes can share one narration file.
+  - The Audio section shows only when "scene clips" finished.
+  - The boost is `gain_db − round(VOICE_LUFS − measured, 2)`, against the `LEVEL_MAX_BOOST_DB` cap.
+  - Off target is `_miss > LEVEL_MAX_ERR_LU`. A narration that is not limited is taken as on target.
+  - A silent narration (measured ≤ `SILENT_LUFS`, left alone by `_level_decision`) is listed on its own
+    "Silent (left as is)" line, never as off target.
+  - The master figures come only from the hook, never from a possibly stale file.
+- **Stills.** Only manifest rows that carry `still_review` count, each log once. "Attempt i" is the
+  1-based position of the attempt whose `still` equals `accepted`. The counts come from the decision
+  logs, which may hold earlier runs' attempts, and the report says so. An unreadable log is named and
+  left out of the count.
+- **QA.**
+  - `check` gains `limit` and `margin` in the check's own unit:
+    - duration in % (`(QA_DURATION_TOL − |ratio−1|)·100`);
+    - loudness in LU;
+    - true peak in dB (its `limit` is a ceiling; the others are widths);
+    - ducking in dB, from the unrounded depth.
+  - The margin is absent when the value is None or not finite, and qa.json writes non-finite numbers as
+    null (strict JSON; no code reads qa.json).
+  - `passed` is unchanged. The sign shown follows `passed`, never the rounding.
+  - "Closest to its limit" names a failed check first, then the smallest margin ÷ scale (duration
+    QA_DURATION_TOL·100, loudness QA_LOUDNESS_TOL_LU, ducking QA_MIN_DUCKING_DB, true peak 1 dB).
+- **Estimate.**
+  - Inside `recording`, before the script stage, `_record_veo` and `seed_script`, every real run calls
+    `estimate_cost` (typical and worst) with `--estimate`'s arguments. It is free and writes nothing
+    (D34, D35); about 2 s on a 100-scene cached build.
+  - An `Exception` gives "unavailable (<Class>)"; a stop gives "not made (stopped)".
+  - The line shows the estimate against this run's ledger, never "−0%".
+  - Providers are mapped claude→anthropic, elevenlabs→elevenlabs and images/veo/thumbnail→google. A
+    provider is listed when its ledger differs from the estimate by more than €0.05.
+- **Cost and caches.** Free. No cache key, record or paid file changes (D9).
+- **Not chosen:**
+  - reading `level_*.json` or `master_level.json` for the report (stale; shared between scenes);
+  - keying levels by narration name;
+  - a hook in pipeline;
+  - the margin's sign taken from its rounded value;
+  - an estimate failure as the run's own error (D26).

@@ -285,7 +285,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
     full film's build without overwriting.
   - `--estimate` on the pilot works with no keys.
   - Test: a faked pilot then a faked full film; the full film buys nothing the pilot bought.
-- [ ] P3-8 — Run report lines for the first live runs (N5)
+- [x] P3-8 — Run report lines for the first live runs (N5)  (done 2026-12-16; D36)
   Accept: `run_report.md` adds:
   - narrations limited out of the total, and the largest boost (from `clips/level_*.json`);
   - image attempts per still, from the review logs;

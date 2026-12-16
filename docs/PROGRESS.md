@@ -1236,3 +1236,34 @@ Adversary adv_1 was replaced by the table rows: its invariant (zero Veo after a 
 by any implementation (D35 known limits).
 
 NEXT — P3-8 (run report lines for the first live runs), then P1-20, P1-21, P1-22.
+
+## 2026-12-16 P3-8 accepted: the run report lines for the first live runs (D36)
+- `run_report.md` now shows:
+  - an **Audio** section: narrations limited, the largest make-up boost against its cap, off-target and
+    silent narrations, and the master level;
+  - **still attempts** per still and in total;
+  - a **Margin** column in the QA table, with the check closest to its limit named;
+  - the **estimate at start** against this run's ledger, with a per-provider table when they differ.
+- Merged as one commit, 15e8f3a: the total diff of wip/p3-8 (9d178fc, 68d9069, e9da4f4, a4f0726,
+  ef2b3f2) against its base ef28b74.
+- Specs: docs/specs/P3-8.md with design check E1–E10, and P3-8_fix1.md with E1–E4.
+- DECISIONS: D36. BACKLOG: P3-8 ticked. AGENT_LEDGER: rows, and an A9 addendum (I give file:line for each
+  factual claim in a spec).
+
+CHECKED:
+- Review acdb0 (Opus): ACCEPT.
+  - D9 probed: clip, level-file and master names and contents are byte-identical to the base with no
+    observer, a listening one and a raising one.
+  - Real SIGINT and SystemExit pass through the observer and the estimate.
+  - 18 own mutations; its 5 survivors became the fix round.
+- Fix round: 15 tests, 6 mutations killed. I read the S1 diff against E3.
+- `make check`: 1314 passed on wip/p3-8; 1314 passed, 9 skipped on auto/dev after the merge.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs. The implementer's 12 round-1 deviations were reviewed and kept
+(among them: margins at 2 decimals, the Audio lines as a bullet list, and qa.json writing every
+non-finite number as null). Pinned-test changes are all in tests/test_run_report.py: the rows() helper,
+the Audio entry in the section list, the Margin column in 3 tests, and two still notes.
+
+NEXT — P1-20, P1-21, P1-22, then the next-stop notes for Pietro (NEEDS_PIETRO).
