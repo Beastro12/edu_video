@@ -151,14 +151,17 @@ These are reactions to artefacts, not upfront decisions: the voice (from the sam
 ## Resume protocol (when keys arrive), with stop/go at each step
 Each step runs under an inline `BUDGET_EUR` ceiling; hitting it means "stop and ask Pietro".
 1. **Free.**
-   - `make check`; `python scripts/preflight.py`. Go only if everything passes.
+   - `make check`; `RECORD_LIVE=1 python scripts/preflight.py` (the first preflight records the
+     real answers in `build/recorded/`, P3-10). Go only if everything passes.
    - `--estimate` with the real keys: go if typical is €2.5–4.5 and the style reads flat; stop if
      over €5.
    - `--script-only`: expect zero new ledger lines. A new line means the writer ran.
-2. **Voice.** `preflight.py --tts-sample`, or until it exists,
+2. **Voice.** `RECORD_LIVE=1 preflight.py --tts-sample`, or until it exists,
    `pytest -s -m live_voice tests/test_live_optin.py` (about €0.12; it also answers Eleven v4).
    Decide the voice BEFORE the pilot: voice, model and settings are in the narration cache key.
-3. **`make smoke`** (ceiling +€1.0, built in).
+3. **`RECORD_LIVE=1 make smoke`** (ceiling +€1.0, built in). This first smoke is the one that records
+   fixtures (P3-10): a second smoke re-buys everything. Read each file in `build/recorded/` before
+   copying it to `tests/fixtures/live/<provider>/`. Never run Veo just for fixtures.
    - Go: 5 of 5, ledger delta ≤ €0.6, all three providers called, 100–160 words per minute.
    - A smoke rerun re-buys everything, so ask Pietro before a second one.
    - Then compare the provider dashboards with the ledger, and recalibrate `EST_*` from the
