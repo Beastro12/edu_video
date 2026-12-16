@@ -4,6 +4,7 @@ Timing is exact to the sample (D12): each scene is a whole number of video frame
 is exactly that many samples, and the crossfade chain works from video lengths, so nothing
 drifts however many scenes a film has."""
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import config
@@ -32,6 +33,21 @@ AUDIO_ENC = ["-c:a", "aac", "-b:a", "192k", "-ar", str(RATE)]
 RESTAMP = "asetpts=N/SR/TB"
 SILENT_LUFS = -69.0     # ebur128 reads silence as -70.0: nothing to level
 LEVEL_TOL_LU = 0.1      # a reading this close to VOICE_LUFS is accepted (it has one decimal)
+
+# P3-8: who is told each level decision, fresh or kept: (kind "voice" | "master", scene id or None, the decision).
+# run_report.recording sets it for the length of a run and clears it; assembly never imports run_report. It only
+# listens: nothing here (no key, filter, clip name or file) depends on it, and an observer that raises is ignored.
+level_observer: Callable[[str, int | None, dict], None] | None = None
+
+
+def _observe(kind: str, scene_id: int | None, decision: dict) -> None:
+    observer = level_observer
+    if observer is None:
+        return
+    try:
+        observer(kind, scene_id, dict(decision))
+    except Exception:  # noqa: BLE001  a report's trouble never stops a film (D26)
+        pass
 
 
 def scene_tail(index: int, count: int) -> float:
@@ -151,14 +167,16 @@ def _level_decision(untouched, limited_reading, target: float, ceiling: float, l
             "levelled_lufs": result}
 
 
-def voice_gain(narration: Path, lead: str, fit: str, cache_dir: Path) -> tuple[float, bool]:
+def voice_gain(narration: Path, lead: str, fit: str, cache_dir: Path,
+               scene_id: int | None = None) -> tuple[float, bool]:
     """(gain in dB, whether a limiter is needed) that brings the scene's audio to VOICE_LUFS.
 
     One constant gain, because loudnorm in dynamic mode plays the first second ~1.7 dB louder (P2-6).
     The reading is of the scene's own audio (`lead`, then `fit`: lead-in, tail), so it is the loudness
     a test or QA measures. If that gain would push the true peak over VOICE_TP_DBTP the peaks are limited
     instead of the gain lowered (_level_decision). Kept in `cache_dir` by the narration's content, so a
-    rerun or a rebuilt clip doesn't read it again."""
+    rerun or a rebuilt clip doesn't read it again. `scene_id` only names the scene to `level_observer` (P3-8);
+    it is no part of the key."""
     key = content_key("voice level", file_hash(narration), lead, fit, _limiter(), config.VOICE_LUFS,
                       config.VOICE_TP_DBTP, config.LIMITER_ATTACK_MS, config.LIMITER_RELEASE_MS, config.LIMITER_RATE,
                       config.LIMITER_MARGIN_DB, config.LEVEL_ROUNDS, config.LEVEL_MAX_BOOST_DB,
@@ -167,24 +185,28 @@ def voice_gain(narration: Path, lead: str, fit: str, cache_dir: Path) -> tuple[f
     if saved.exists():
         try:
             found = load_json(saved)
-            return float(found["gain_db"]), bool(found["limited"])
+            kept = float(found["gain_db"]), bool(found["limited"])
         except (ValueError, KeyError, TypeError):
             pass  # unreadable: read it again
+        else:
+            _observe("voice", scene_id, found)
+            return kept
     found = _level_decision(lambda: _read_level(narration, f"{lead},{fit}"),
                             lambda gain: _read_level(narration, f"{lead},{_voice_stage(gain, True)},{fit}")[0],
                             config.VOICE_LUFS, config.VOICE_TP_DBTP, narration.name)
     save_json(saved, found)
+    _observe("voice", scene_id, found)
     return found["gain_db"], found["limited"]
 
 
-def scene_audio_filter(narration: Path, cache_dir: Path, samples: int) -> str:
+def scene_audio_filter(narration: Path, cache_dir: Path, samples: int, scene_id: int | None = None) -> str:
     """The narration as the scene's audio, exactly `samples` long: the lead-in silence, then one
     constant gain to VOICE_LUFS (D2: ducking is only predictable if every scene arrives at the same
     loudness), re-stamped and cut to the sample (D12)."""
     lead = (f"aresample={RATE},aformat=channel_layouts=stereo,"
             f"adelay=delays={int(config.LEAD_IN_S * 1000)}:all=1")
     fit = f"{RESTAMP},apad=whole_len={samples},atrim=end_sample={samples}"
-    gain, limited = voice_gain(narration, lead, fit, cache_dir)
+    gain, limited = voice_gain(narration, lead, fit, cache_dir, scene_id)
     return f"{lead},{_voice_stage(gain, limited)},{fit}"
 
 
@@ -198,7 +220,7 @@ def build_scene_clip(visual: Path, narration: Path, out_dir: Path, kind: str, sc
     target, samples = n / FPS, n * RATE // FPS
     vf = (_still_filter(target, scene_id) if kind == "still"
           else _moving_filter(target, duration(visual), kind == "ai"))
-    af = scene_audio_filter(narration, out_dir, samples)
+    af = scene_audio_filter(narration, out_dir, samples, scene_id)
     args = ["-filter_complex", f"[0:v]{vf}[v];[1:a]{af}[a]",
             "-map", "[v]", "-map", "[a]", "-frames:v", str(n),
             *clip_encoder(kind), "-r", str(FPS), *AUDIO_ENC]
@@ -349,16 +371,16 @@ def _read_film(narrated: Path, bed: Path | None, graph: str) -> tuple[float, flo
                                 "-map", "[out]", "-f", "null", "-"]).stderr)
 
 
-def _kept_master_level(saved: Path, key: str) -> tuple[float, bool] | None:
-    """The reading kept in `saved`, if it is whole and is the one for `key`; anything else (missing,
-    truncated, not JSON, the wrong shape, no gain, NaN, another film's) is None: read it again."""
+def _kept_master_level(saved: Path, key: str) -> dict | None:
+    """The reading kept in `saved` (the whole decision), if it is whole and is the one for `key`; anything else
+    (missing, truncated, not JSON, the wrong shape, no gain, NaN, another film's) is None: read it again."""
     try:
         found = load_json(saved)
         gain, limited = found["gain_db"], found["limited"]
         if (found["key"] != key or isinstance(gain, bool) or not isinstance(gain, (int, float))
                 or not math.isfinite(gain) or not isinstance(limited, bool)):
             return None
-        return float(gain), limited
+        return found
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -379,12 +401,14 @@ def master_level(narrated: Path, bed: Path | None, hashes: tuple[str, str | None
     saved = narrated.parent / "master_level.json"
     kept = _kept_master_level(saved, key)
     if kept is not None:
-        return kept
+        _observe("master", None, kept)
+        return float(kept["gain_db"]), kept["limited"]
     found = _level_decision(
         lambda: _read_film(narrated, bed, _film_graph(total, bed, False)),
         lambda gain: _read_film(narrated, bed, _film_graph(total, bed, master_chain(total, gain, True)))[0],
         config.TARGET_LUFS, _master_ceiling(), "the film's master")
     save_json(saved, {"key": key, **found})
+    _observe("master", None, found)
     return found["gain_db"], found["limited"]
 
 

@@ -51,8 +51,21 @@ def black_segments(path: Path) -> list[tuple[float, float]]:
     return [(float(a), float(b)) for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", log)]
 
 
-def check(passed: bool, value, target: str, detail: str = "") -> dict:
-    return {"passed": passed, "value": value, "target": target, **({"detail": detail} if detail else {})}
+def margin_of(room) -> float | None:
+    """P3-8: how far a check is inside its limit, in the check's own unit (positive: inside, negative: outside),
+    rounded to 2 places. None when there is nothing to measure (a value that is None or not a finite number:
+    a silent film's true peak is -inf, whose room would be Infinity, which is not JSON)."""
+    if isinstance(room, bool) or not isinstance(room, (int, float)) or not math.isfinite(room):
+        return None
+    return round(room, 2)
+
+
+def check(passed: bool, value, target: str, detail: str = "", limit: float | None = None,
+          margin: float | None = None) -> dict:
+    """One check's result. `limit` and `margin` (P3-8) are for the checks that measure a number against a limit;
+    they are left out when not given, so the other checks are what they were."""
+    extra = {**({"limit": limit} if limit is not None else {}), **({"margin": margin} if margin is not None else {})}
+    return {"passed": passed, "value": value, "target": target, **({"detail": detail} if detail else {}), **extra}
 
 
 def check_duration(final: Path, script: dict) -> dict:
@@ -64,7 +77,9 @@ def check_duration(final: Path, script: dict) -> dict:
     actual = video_duration(final)
     ratio = actual / expected
     return check(abs(ratio - 1) <= config.QA_DURATION_TOL, round(actual, 2),
-                 f"{expected:.1f} s ±{config.QA_DURATION_TOL:.0%} (script: {words} words at {config.WORDS_PER_MIN} wpm)")
+                 f"{expected:.1f} s ±{config.QA_DURATION_TOL:.0%} (script: {words} words at {config.WORDS_PER_MIN} wpm)",
+                 limit=round(config.QA_DURATION_TOL * 100, 2),  # in %: how far the film may stray from the estimate
+                 margin=margin_of((config.QA_DURATION_TOL - abs(ratio - 1)) * 100))
 
 
 def check_scene_count(work: Path, script: dict) -> dict:
@@ -76,8 +91,11 @@ def check_scene_count(work: Path, script: dict) -> dict:
 def check_loudness(final: Path) -> tuple[dict, dict]:
     integrated, peak = loudness(final)
     return (check(abs(integrated - config.TARGET_LUFS) <= config.QA_LOUDNESS_TOL_LU, integrated,
-                  f"{config.TARGET_LUFS} LUFS ±{config.QA_LOUDNESS_TOL_LU} LU"),
-            check(peak <= config.QA_MAX_TRUE_PEAK_DBTP, peak, f"≤ {config.QA_MAX_TRUE_PEAK_DBTP} dBTP"))
+                  f"{config.TARGET_LUFS} LUFS ±{config.QA_LOUDNESS_TOL_LU} LU",
+                  limit=config.QA_LOUDNESS_TOL_LU,
+                  margin=margin_of(config.QA_LOUDNESS_TOL_LU - abs(integrated - config.TARGET_LUFS))),
+            check(peak <= config.QA_MAX_TRUE_PEAK_DBTP, peak, f"≤ {config.QA_MAX_TRUE_PEAK_DBTP} dBTP",
+                  limit=config.QA_MAX_TRUE_PEAK_DBTP, margin=margin_of(config.QA_MAX_TRUE_PEAK_DBTP - peak)))
 
 
 def check_ducking(final: Path) -> dict:
@@ -118,7 +136,8 @@ def check_ducking(final: Path) -> dict:
                                           "compare: the music never gets to come back")
     depth = statistics.median(pausing) - statistics.median(speaking)
     return check(depth >= config.QA_MIN_DUCKING_DB, round(depth, 1), target,
-                 f"{len(speaking)} speech / {len(pausing)} pause windows")
+                 f"{len(speaking)} speech / {len(pausing)} pause windows",
+                 limit=config.QA_MIN_DUCKING_DB, margin=margin_of(depth - config.QA_MIN_DUCKING_DB))  # unrounded depth
 
 
 def check_black(final: Path) -> dict:
@@ -142,6 +161,18 @@ def check_crossfades(work: Path) -> dict:
     return check(not loud, loud, f"voice below {config.QA_SILENCE_DB} dBFS in every crossfade")
 
 
+def _strict(value):
+    """The report as valid JSON: a number that is not finite (a silent film's true peak is -inf) becomes null in the
+    file instead of `-Infinity`, which strict parsers reject. The report returned to the caller is untouched."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _strict(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_strict(v) for v in value]
+    return value
+
+
 def run_qa(final: Path) -> dict:
     work = final.parent
     script = load_json(work / "script.json")
@@ -151,7 +182,7 @@ def run_qa(final: Path) -> dict:
               "ducking": check_ducking(final), "black_frames": check_black(final),
               "narration_in_crossfade": check_crossfades(work)}
     report = {"video": final.name, "passed": all(c["passed"] for c in checks.values()), "checks": checks}
-    (work / "qa.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    (work / "qa.json").write_text(json.dumps(_strict(report), indent=2, ensure_ascii=False))
     return report
 
 
