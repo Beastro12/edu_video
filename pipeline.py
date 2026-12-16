@@ -128,6 +128,40 @@ def _record_style(work: Path) -> None:
         _write_text(work / config.STYLE_FILE, config.STYLE)
 
 
+def _recorded_veo(work: Path) -> str | None:
+    """Whether the build allows Veo (P3-9): "on" or "off", or None for a build with no record (made
+    before P3-9, or never told), which counts as no choice made. Reads only."""
+    path = work / config.VEO_FILE
+    if not path.exists():
+        return None
+    try:
+        name = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"{path} cannot be read ({type(e).__name__}); fix or delete the file") from None
+    if name not in ("on", "off"):
+        raise ValueError(f"{path} says {name!r}, which is not on or off; fix or delete the file")
+    return name
+
+
+def pick_veo(flag: str | None, recorded: str | None) -> tuple[str, str]:
+    """(on or off, where it came from): --ai-video / --no-ai-video (`flag` is "on" / "off"), else the
+    build's record, else on, as before the record existed. The record outranks the default so that a
+    rerun that leaves out --no-ai-video can't quietly buy Veo clips (about EUR 2.94 each, D20)."""
+    if flag is not None:
+        return flag, "--ai-video" if flag == "on" else "--no-ai-video"
+    if recorded is not None:
+        return recorded, "recorded in the build"
+    return "on", "default"
+
+
+def _record_veo(work: Path, choice: str, source: str) -> None:
+    """Before the script stage, like the style. The CHOICE is recorded, never whether a key exists.
+    Only `off`, or `on` typed as --ai-video, is written: a run that is on by default writes nothing,
+    so a later change of the default reaches old builds. An unchanged record is never rewritten."""
+    if (choice == "off" or source == "--ai-video") and _recorded_veo(work) != choice:
+        _write_text(work / config.VEO_FILE, choice + "\n")
+
+
 def _seed_folder(brief_path: Path, work: Path) -> Path | None:
     """The folder of a brief that carries its reviewed script (P3-3): the outline.json next to
     it. Not the build folder itself, which `--brief <work>/brief.md` points at."""
@@ -775,7 +809,12 @@ def main():
     ap.add_argument("topic")
     ap.add_argument("--minutes", type=float, default=config.DEFAULT_MINUTES)
     ap.add_argument("--script-only", action="store_true", help="stop after the reviewed script")
-    ap.add_argument("--no-ai-video", action="store_true", help="skip Veo; use stills instead")
+    veo_flags = ap.add_mutually_exclusive_group()
+    veo_flags.add_argument("--no-ai-video", action="store_true",
+                           help="skip Veo and use stills; the build remembers it (build/<topic>/ai_video), so a "
+                                "rerun without a flag still skips Veo")
+    veo_flags.add_argument("--ai-video", action="store_true", dest="allow_ai_video",
+                           help="allow Veo again on a build that recorded --no-ai-video (it costs money)")
     ap.add_argument("--skip-critic", action="store_true")
     ap.add_argument("--estimate", action="store_true", help="print the projected cost and exit; calls nothing")
     ap.add_argument("--retry-failed", action="store_true",
@@ -808,6 +847,16 @@ def main():
     if recorded not in (None, config.STYLE):
         print(f"• style: this build is recorded as {recorded}; this run makes its pictures in {config.STYLE} "
               f"instead (any already made in {recorded} are kept)")
+    try:
+        recorded_veo = _recorded_veo(work)
+    except ValueError as e:
+        ap.error(str(e))
+    veo, veo_source = pick_veo("on" if args.allow_ai_video else "off" if args.no_ai_video else None, recorded_veo)
+    print(f"• ai video: {veo} ({veo_source})"
+          + ("; no GOOGLE_API_KEY, so Veo and still scenes use Manim" if veo == "on" and not ai_video.available() else ""))
+    if recorded_veo not in (None, veo):
+        print(f"• ai video: this build is recorded as {recorded_veo}; this run {'would turn' if args.estimate else 'turns'}"
+              f" it {veo} ({veo_source})")
     brief, seed, seed_chapters, recorded_seed = None, None, [], False
     if args.brief is not None:
         try:
@@ -834,7 +883,7 @@ def main():
             seed, seed_chapters = _recorded_seed(work, brief)  # P3-4: a deleted chapter comes back from its folder
             recorded_seed = seed is not None
 
-    allow_veo = ai_video.available() and not args.no_ai_video
+    allow_veo = ai_video.available() and veo == "on"
     if args.estimate:
         conflict = _brief_conflict(work, brief)
         if conflict:
@@ -856,10 +905,12 @@ def main():
         ap.error(problem)
     work.mkdir(parents=True, exist_ok=True)
     # P2-3: build/<slug>/run_report.md is written however this block ends
-    with run_report.recording(work, args.topic, args.brief, brief, allow_veo) as run:
+    with run_report.recording(work, args.topic, args.brief, brief, allow_veo,
+                              veo_source=veo_source, veo_choice=veo) as run:
         run_report.stage("script")
         if _brief_conflict(work, brief) is None:  # a refused run changes nothing; get_script says why
             _record_style(work)  # first, like brief.key: a run that stops in the script stage keeps it
+            _record_veo(work, veo, veo_source)  # P3-9: the same point and guard
         if seed is not None:
             seed_script(seed, seed_chapters, work, brief, recorded=recorded_seed)
 

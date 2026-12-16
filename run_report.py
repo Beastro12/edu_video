@@ -111,9 +111,12 @@ class Run:
     the rest of the report comes from the build folder."""
 
     def __init__(self, work: Path, run_id: str, topic: str, brief_path: Path | None, brief: str | None,
-                 allow_veo: bool):
+                 allow_veo: bool, veo_source: str = "default", veo_choice: str | None = None):
         self.work, self.run_id, self.topic = work, run_id, topic
         self.brief_path, self.brief, self.allow_veo = brief_path, brief, allow_veo
+        # P3-9: where the Veo choice came from ("--no-ai-video", "--ai-video", "recorded in the build", "default"),
+        # and the choice itself ("on" / "off"). None: the caller did not say, so what allow_veo and the key imply.
+        self.veo_source, self.veo_choice = veo_source, veo_choice
         self.argv = sys.argv[1:]
         self.script: dict | None = None
         self.qa: dict | None = None
@@ -180,10 +183,23 @@ class Run:
     def _veo(self) -> str:
         if self.allow_veo:
             return "allowed"
+        if self._veo_is_off() and self.veo_source == "recorded in the build":
+            return f"not allowed: {self._veo_off()} (rerun with --ai-video to allow it)"
         return f"not allowed: {self._veo_off()}"
 
+    def _veo_is_off(self) -> bool:
+        """The choice was off (Veo was not allowed on purpose), not merely unusable for want of a key."""
+        if self.veo_choice is not None:
+            return self.veo_choice == "off"
+        return not self.allow_veo and ai_video.available()
+
     def _veo_off(self) -> str:
-        return "--no-ai-video" if ai_video.available() else "no GOOGLE_API_KEY"
+        """Why Veo was not allowed: the flag or the record that said off, plus the missing key if there
+        is none either; with the choice on, the missing key."""
+        if not self._veo_is_off():
+            return "no GOOGLE_API_KEY"
+        why = "recorded in the build" if self.veo_source == "recorded in the build" else "--no-ai-video"
+        return why if ai_video.available() else f"{why}; no GOOGLE_API_KEY either"
 
     def _thumbnail(self) -> str:
         """What the thumbnail came from, or why there is none; "not made" if the stage wasn't reached."""
@@ -361,8 +377,11 @@ class Run:
                          + (f"; {self.thumbnail.hint}" if self.thumbnail.hint else ""))
         off = sum(1 for r in rows or [] if any(x.veo_off for x in r.reasons))
         if off:
-            fix = ("rerun without it to use Veo (it costs money)" if ai_video.available()
-                   else "add the key to .env to use Veo (it costs money)")
+            if self._veo_is_off():
+                fix = ("rerun with --ai-video to use Veo (it costs money)"
+                       + ("" if ai_video.available() else " and add GOOGLE_API_KEY to .env"))
+            else:
+                fix = "add the key to .env to use Veo (it costs money)"
             steps.append(f"{off} ai_video scene{'s' if off != 1 else ''} did not get Veo because it was "
                          f"not allowed ({self._veo_off()}); {fix}")
         if not steps:
@@ -496,7 +515,7 @@ def clear_running(work: Path, run_id: str, fd: int, wrote: bool) -> None:
 
 @contextmanager
 def recording(work: Path, topic: str, brief_path: Path | None, brief: str | None,
-              allow_veo: bool) -> Iterator[Run]:
+              allow_veo: bool, veo_source: str = "default", veo_choice: str | None = None) -> Iterator[Run]:
     """Attribute the run's ledger entries to this film, time its stages and write the report when
     the block ends, however it ends (an error, Ctrl-C, a normal return). While it runs, the build has
     this run's marker (mark_running), which is removed after the report is written."""
@@ -505,7 +524,7 @@ def recording(work: Path, topic: str, brief_path: Path | None, brief: str | None
         marker = mark_running(work, run_id)  # P3-7: what scripts/make_pilot.py reads to know a pilot is still going
         wrote = False
         try:
-            run = _current = Run(work, run_id, topic, brief_path, brief, allow_veo)
+            run = _current = Run(work, run_id, topic, brief_path, brief, allow_veo, veo_source, veo_choice)
             try:
                 yield run
             except BaseException as e:

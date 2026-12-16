@@ -450,6 +450,7 @@ def test_a_rerun_of_a_seeded_build_goes_on_quietly_and_calls_nothing(folder, mon
     assert calls == []
     out = capsys.readouterr().out
     assert out == ("• style: calm (recorded in the build)\n"  # P3-2: every run says its style
+                   "• ai video: on (default); no GOOGLE_API_KEY, so Veo and still scenes use Manim\n"  # P3-9: and its Veo choice
                    "• script: using cached script.json (edit it freely)\nScript saved to " + str(
                        build / "script.json") + ". Edit it, then rerun without --script-only.\n"
                    "• run report: " + str(build / "run_report.md") + "\n"), \

@@ -76,8 +76,8 @@ chapters and a readable `script.md` are in `topics/ai-global-workspace/`.
      and is counted as paid), then stops. Press again and nothing changes: the wait is what
      keeps the ledger right. `Ctrl-\` (SIGQUIT) kills at once; calls in flight are then not
      recorded in the ledger, so the budget and the Veo daily cap undercount them.
-   - Reruns can leave out `--brief` and `--style`; the build remembers both.
-   - Drop `--no-ai-video` to allow Veo, at most 2 clips a day; `--estimate` shows the cost.
+   - Reruns can leave out `--brief`, `--style` and `--no-ai-video`; the build remembers all three.
+   - Pass `--ai-video` to allow Veo on a build that recorded `--no-ai-video` (at most 2 clips a day); `--estimate` shows the cost.
 5. **Read what came out.** All of it is in `build/<topic>/`:
    - `run_report.md`: outcome, costs, timings, fallbacks, QA and next steps;
    - the film `<title>.mp4`;
@@ -110,7 +110,7 @@ python pipeline.py "What happens inside a neutron star" --minutes 15 --script-on
 # 2. Full render (reuses the edited script)
 python pipeline.py "What happens inside a neutron star" --minutes 15
 
-# Skip Veo entirely (stills + Manim only, cheaper)
+# Skip Veo entirely (stills + Manim only, cheaper; the build remembers it, `--ai-video` turns it back on)
 python pipeline.py "What happens inside a neutron star" --no-ai-video
 
 # Ask Veo / the image model again for scenes whose generation failed on an earlier run
