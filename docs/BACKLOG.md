@@ -389,7 +389,7 @@ it); batch mode waits for one verified live film.
   without --brief treats a briefed build as unbriefed and `_stamp_brief` stamps it "none" (silently wrong
   content: the brief's Sources drop out of the description). Shared with make_pilot. Accept: each shape is
   one line (a usage error, or make_pilot's Refusal), never a hang, a traceback or a silent "none"; tests per shape.
-- [ ] P1-24 — P1-23 review's leftovers (a0bc8, 2026-12-16; none Critical)
+- [x] P1-24 — P1-23 review's leftovers (a0bc8, 2026-12-16; none Critical)
   - Two test gaps, shown by surviving mutants:
     - N6: a hand-placed brief.md that starts with a BOM; the key in the E1 message must equal what the
       printed command writes;
@@ -401,6 +401,14 @@ it); batch mode waits for one verified live film.
     FIFO there hangs. This predates P1-23.
   - Accept: two tests, each failing on its mutant; the two wordings; `find_source` uses
     `read_regular_text`.
+- [ ] P1-25 — Redaction's remaining gaps (P1-16 design check E8, 2026-12-16; none reachable today)
+  - An exception that escapes `main()` prints Python's default traceback, unredacted. Add a top-level
+    handler that redacts the traceback text, and keep the exit code.
+  - `redact` is an exact replace, so a key split by a newline or whitespace is missed. Also redact a
+    whitespace-normalised copy, or match the key with optional whitespace between characters.
+  - httpx masks only `authorization`; the `x-goog-api-key`, `x-api-key` and `xi-api-key` header reprs are
+    not masked, if one is ever logged.
+  - Accept: one test per item, with a fake key set; no output carries an 8-character run of it.
 - [x] P2-3 — Structured run log and a `run_report.md` per video (costs, timings, QA,
   fallbacks used).
   Accept (2026-10-14): every run past argument parsing writes `build/<slug>/run_report.md`,

@@ -1357,3 +1357,28 @@ DIVERGED — none from the binding specs. All deviations were reviewed and kept.
 ledger: I started the acceptance suite with `&`, then stopped it and reran it properly.
 
 NEXT — P1-24 (small), then the remaining open items in BACKLOG.
+
+## 2026-12-16 P1-24 accepted: P1-23 review leftovers
+- Two pins for mutants that had survived:
+  - a hand-placed BOM brief.md, where the printed key equals what the printed command writes;
+  - an odd seed brief.key, which gives a single reject line.
+- Clearer way-out wording.
+- make_pilot `find_source` no longer blocks on a pipe at `topics/*/brief.md`, and says what is wrong with
+  an unreadable one.
+- Cherry-picked from wip/p1-24: 0eac39e (→ fa37d37). Spec: docs/specs/P1-24.md, with design check E1–E3.
+- BACKLOG: P1-24 ticked.
+
+CHECKED:
+- I read the non-test diff. The `iterdir` swap sees the same folders, in the same order, as `glob`, and
+  also reaches a dangling brief.md.
+- The design check ran the new way out as printed.
+- 7 mutations killed.
+- `make check`: 1625 passed on wip/p1-24; 1625 passed, 9 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — one nit is left as it is. The mismatch refusal prints `--brief <work>/brief.md` as a
+placeholder, where it could print the real path. The wording came from my spec, so I'm noting it rather
+than reopening the task.
+
+NEXT — P1-15, P1-16 and P1-18 (small safety items), then P3-11, P3-12 and P1-19.
