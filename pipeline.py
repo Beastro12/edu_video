@@ -105,12 +105,24 @@ class BadRecord(ValueError):
         self.what = what
 
 
+def _stamp_command(brief_path: Path, key_path: Path) -> str:
+    """The one-line command that writes a brief's key (what `brief.key` holds) into `key_path`."""
+    return (f"python -c \"from utils import brief_key; print(brief_key(open('{brief_path}', encoding='utf-8-sig')"
+            f".read()), end='')\" > {key_path}")
+
+
 def _way_out(path: Path, what: str, veo: bool = False) -> str:
     """What the person can do about an unreadable record. The ai_video record's way out says what deleting does:
     no record means Veo is on by default (D35), so the refusal must not read as 'delete it and carry on' (P1-20 A).
     It never says to write into the odd file: on a FIFO that blocks, on a link it writes somewhere else (E3)."""
     link_to_folder = what.startswith("is a link to a folder")
     delete = "delete the link, not the folder" if link_to_folder else "delete it"
+    if path.name == config.BRIEF_KEY_FILE:  # P1-23: deleting alone makes a rerun go on as if there was no brief
+        return (f"{delete}, then write the brief's key into a new file at {path}: "
+                f"{_stamp_command(path.with_name(config.BRIEF_FILE), path)}; a build with no {path.name} "
+                "counts as written without a brief")
+    if path.name == config.BRIEF_FILE:
+        return f"{delete}, then rerun with --brief <the topic's {config.BRIEF_FILE}>"
     if veo:
         return f"{delete}, then write `off` (or `on`) into a new file at {path}: {VEO_ON_BY_DEFAULT}"
     return delete if link_to_folder else "fix or delete the file"
@@ -157,8 +169,23 @@ def _script_started(work: Path) -> bool:
 def _recorded_brief(work: Path) -> str:
     """The brief the build's script is stamped with. Builds from before briefs existed have no
     stamp and count as written without one."""
-    stamp = work / config.BRIEF_KEY_FILE
-    return stamp.read_text(encoding="utf-8").strip() if stamp.exists() else "none"
+    text = _read_record(work / config.BRIEF_KEY_FILE)  # P1-23: BadRecord for any shape but absent or a readable file
+    return "none" if text is None else text.strip()  # absent: D23. A link to nothing is not absent (main refuses it)
+
+
+def _check_brief_records(work: Path) -> None:
+    """P1-23: the build's own brief.key and brief.md, before anything is made (the estimate included): BadRecord, one
+    line naming the file, for a folder, a pipe, a link to nothing or a loop, a link to a folder, text that is not
+    UTF-8. And for a brief.md that has lost its stamp once the script has started: D23 counts a build with no stamp
+    as written without a brief, so the rerun would go on briefless and stamp "none" (wrong content). Builds from
+    before briefs have neither file; a first run may find either absent."""
+    stamp, kept = work / config.BRIEF_KEY_FILE, work / config.BRIEF_FILE
+    recorded = _read_record(stamp)
+    _read_record(kept)
+    if recorded is None and os.path.lexists(kept) and _script_started(work):
+        raise BadRecord(kept, f"is there but {stamp.name} is not, so what the script was written with is unknown",
+                        f"restore the stamp: {_stamp_command(kept, stamp)}; or, if the script really was written "
+                        f"without a brief, delete {kept.name}")
 
 
 def _brief_conflict(work: Path, brief: str | None) -> str | None:
@@ -179,10 +206,13 @@ def _brief_conflict(work: Path, brief: str | None) -> str | None:
 def _stamp_brief(work: Path, brief: str | None) -> None:
     """Stamp the build with the brief (or none) its script is written from, or refuse to go on
     with a script written from another."""
+    stamp = work / config.BRIEF_KEY_FILE
+    shape = _refuse_in_the_way(stamp)  # P1-23: first. A folder or pipe at brief.key is RecordInTheWay, never a traceback
     conflict = _brief_conflict(work, brief)
     if conflict:
         raise RuntimeError(conflict)
-    if not (work / config.BRIEF_KEY_FILE).exists() or _recorded_brief(work) != brief_key(brief):
+    # A link is always rewritten as a regular file, whatever it reads (C1, P1-20): its target may be another build's stamp
+    if shape != "file" or stamp.is_symlink() or _recorded_brief(work) != brief_key(brief):
         # The seed record (P3-4) belongs to the brief it was recorded under: a first or changed stamp ends it,
         # first, so a crash between the two leaves no record rather than one for another brief. Free: D9 is
         # untouched (nothing paid is keyed by it).
@@ -301,13 +331,21 @@ def _load_seed(seed: Path, brief: str) -> list[Path]:
     ValueError saying what is wrong: the folder's script was reviewed with another version of its
     brief (its brief.key), or the outline or a chapter file isn't what get_script reads."""
     key_path = seed / config.BRIEF_KEY_FILE
-    recorded = key_path.read_text(encoding="utf-8").strip() if key_path.exists() else None
+    try:  # P1-23: never blocks on a pipe; a link to nothing is "missing", as before
+        recorded = read_regular_text(key_path).strip()
+    except FileNotFoundError:
+        recorded = None
+    except (OSError, UnicodeDecodeError) as e:
+        what = "is not UTF-8 text" if isinstance(e, UnicodeDecodeError) else _record_shape(key_path)[1]
+        raise ValueError(f"the script in {seed} was reviewed with a different version of its brief "
+                         f"({key_path.name} cannot be read: it {what}): delete it, then write the brief's key "
+                         f"into a new file at {key_path}: "
+                         f"{_stamp_command(seed / config.BRIEF_FILE, key_path)}") from None
     if recorded != brief_key(brief):
         raise ValueError(f"the script in {seed} was reviewed with a different version of its brief "
                          f"({key_path.name} {'is missing' if recorded is None else 'does not match'}): "
-                         f"re-review the chapters, then update {key_path} (python -c \"from utils import "
-                         f"brief_key; print(brief_key(open('{seed / config.BRIEF_FILE}', encoding='utf-8-sig')"
-                         f".read()), end='')\" > {key_path})")
+                         f"re-review the chapters, then update {key_path} "
+                         f"({_stamp_command(seed / config.BRIEF_FILE, key_path)})")
     outline_path = seed / "outline.json"
     try:
         chapters = load_json(outline_path)["chapters"]
@@ -436,7 +474,7 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
         if not folder.is_dir():
             return reject(f"{text!r} is not a folder")
         try:
-            topic_brief = (folder / config.BRIEF_FILE).read_text(encoding="utf-8-sig")
+            topic_brief = read_regular_text(folder / config.BRIEF_FILE).removeprefix("\ufeff")  # P1-23: a pipe cannot hang it
         except (OSError, UnicodeDecodeError) as e:
             return reject(f"{folder / config.BRIEF_FILE} cannot be read ({type(e).__name__})")
         try:
@@ -932,7 +970,9 @@ def keep_brief(brief: str, work: Path) -> None:
     written from; and at seeding too (P3-4), right after the stamp, so a crash mid-copy leaves a
     kept brief for the rerun without --brief."""
     dest = work / config.BRIEF_FILE
-    if not dest.exists() or dest.read_text(encoding="utf-8") != brief:
+    shape = _refuse_in_the_way(dest)  # P1-23: a folder or pipe at brief.md is RecordInTheWay, never a traceback
+    # A link is always replaced by a regular file, never written through (C1): its target may be another build's
+    if shape != "file" or dest.is_symlink() or _read_record(dest) != brief:
         _write_text(dest, brief)
 
 
@@ -989,6 +1029,10 @@ def main():
     if recorded_veo not in (None, veo):
         print(f"• ai video: this build is recorded as {recorded_veo}; this run {'would turn' if args.estimate else 'turns'}"
               f" it {veo} ({veo_source})")
+    try:  # P1-23: the build's own brief.key and brief.md, whatever --brief is and whether or not the script has
+        _check_brief_records(work)  # started: before args.brief is read (a pipe at brief.md would hang it), before the estimate
+    except BadRecord as e:
+        ap.error(str(e))
     brief, seed, seed_chapters, recorded_seed = None, None, [], False
     if args.brief is not None:
         try:
@@ -1069,7 +1113,7 @@ def main():
             run_report.stage("QA")
             run.qa = qa.run_qa(final)  # writes qa.json next to the film
             qa.print_report(run.qa)
-    except (RecordNotSaved, RecordInTheWay) as e:  # the report was written by the block; nothing broader is caught
+    except (RecordNotSaved, RecordInTheWay, BadRecord) as e:  # (BadRecord: a record turned odd after the early check) the report was written by the block; nothing broader is caught
         print(e, file=sys.stderr)
         sys.exit(1)
     if not run.qa["passed"]:  # outside the block: SystemExit would be written up as a stop

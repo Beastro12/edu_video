@@ -113,12 +113,15 @@ def brief_key(brief: str | None) -> str:
 
 def kept_brief(work: Path) -> str | None:
     """The brief kept in a build folder, if it is the one its script was stamped with (P3-1);
-    None when there is none, no stamp, or a stamp for another brief."""
-    path, stamp = work / config.BRIEF_FILE, work / config.BRIEF_KEY_FILE
-    if not path.exists() or not stamp.exists():
+    None when there is none, no stamp, or a stamp for another brief. P1-23: also None for either file in an
+    odd shape (a folder, a pipe, a link to nothing or a loop, text that is not UTF-8): it never blocks and
+    never raises, so a caller that wants to say why looks at the files itself."""
+    try:
+        text = read_regular_text(work / config.BRIEF_FILE).removeprefix("\ufeff")  # utf-8-sig
+        stamp = read_regular_text(work / config.BRIEF_KEY_FILE)
+    except (OSError, UnicodeDecodeError):  # NotARegularFile is an OSError
         return None
-    text = path.read_text(encoding="utf-8-sig")
-    return text if stamp.read_text(encoding="utf-8").strip() == brief_key(text) else None
+    return text if stamp.strip() == brief_key(text) else None
 
 
 class NotARegularFile(OSError):

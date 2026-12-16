@@ -32,7 +32,7 @@ import config  # noqa: E402
 import pipeline  # noqa: E402
 import run_report  # noqa: E402
 from agents import image_agent  # noqa: E402
-from utils import brief_key, kept_brief, load_json, read_regular_text, slugify  # noqa: E402
+from utils import NotARegularFile, brief_key, kept_brief, load_json, read_regular_text, slugify  # noqa: E402
 
 TOPICS = ROOT / "topics"  # the reviewed scripts; module-level so a test can point it elsewhere
 PARTIAL = ".partial-"     # the name of a file being made (utils.atomic_output uses it too)
@@ -428,6 +428,28 @@ def pilot_state(pilot: Path) -> tuple[frozenset[str], int | None]:
     return names, report_mtime(pilot)
 
 
+def brief_trouble(pilot: Path) -> str | None:
+    """P1-23: why the pilot's brief.md or brief.key can't be read, when either is THERE in a shape that is not a
+    readable file; None when each is absent or readable. `kept_brief` says None for both that and "no brief", and
+    the refusals that follow must not call a folder "no brief" (they say what to look at instead)."""
+    found = []
+    for name in (config.BRIEF_FILE, config.BRIEF_KEY_FILE):
+        path = pilot / name
+        if not os.path.lexists(path):
+            continue
+        try:
+            read_regular_text(path)
+        except NotARegularFile:
+            found.append(f"{name} is not a file: a folder, a pipe or a device")
+        except UnicodeDecodeError:
+            found.append(f"{name} is not UTF-8 text")
+        except FileNotFoundError:  # there (lexists) but not openable: a link to nothing
+            found.append(f"{name} is a link to nothing")
+        except OSError as e:
+            found.append(f"{name} cannot be read ({type(e).__name__})")
+    return "; ".join(found) or None
+
+
 def rerun_clause(pilot_arg: str, pilot: Path, style: str) -> str:
     """How to run the pilot again without it writing a new script. The pilot's own build holds its script
     and the brief that script was stamped with, so a rerun needs no --brief. A build without them would
@@ -502,6 +524,11 @@ def find_source(src_arg: str | None, pilot: Path) -> Path:
         return folder
     kept = kept_brief(pilot)
     if kept is None:
+        trouble = brief_trouble(pilot)
+        if trouble:
+            raise Refusal(f"the pilot's {config.BRIEF_FILE} or {config.BRIEF_KEY_FILE} can't be read ({trouble}), so "
+                          "the film's source can't be found by content: fix it, or say the source with "
+                          "--from topics/NAME")
         raise Refusal(f"{pilot} holds no brief the pilot's script was made with, so the film's source can't be "
                       "found by content: say it with --from topics/NAME")
     matches = []
@@ -681,6 +708,10 @@ def copy(pilot_arg: str, film_arg: str, src_arg: str | None) -> int:
         print(f"note: {pilot / config.RUNNING_DIR / m.name} is superseded (a later run finished); safe to delete")
     source = find_source(src_arg, pilot)
     made_with = kept_brief(pilot)
+    trouble = brief_trouble(pilot) if made_with is None else None
+    if src_arg and trouble:
+        print(f"note: the pilot's {config.BRIEF_FILE} or {config.BRIEF_KEY_FILE} can't be read ({trouble}); "
+              f"can't tell whether {source / config.BRIEF_FILE} is the brief the pilot was made with")
     if src_arg and made_with is not None and read_text_file(source / config.BRIEF_FILE) != made_with:
         print(f"note: {source / config.BRIEF_FILE} is not the brief the pilot was made with; the film's script "
               "may differ from the pilot's")
