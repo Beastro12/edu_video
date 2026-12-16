@@ -18,6 +18,8 @@ import ast
 import os
 import re
 import string
+import subprocess
+import sys
 import tokenize
 from io import StringIO
 from pathlib import Path
@@ -231,6 +233,53 @@ def test_site_1c_the_manim_render_error_never_reaches_claude_or_the_exception_wi
     verdict("manim render error", seen, key, raised, masked=masked, expect_raise="RuntimeError")
     asked_once = len(sent) == 2 and "Rendering failed" in sent[1]
     assert asked_once, "the error went back to Claude once"
+
+
+# --- the leak test itself fails safely (E7) -----------------------------------------------------------------------------
+
+LEAKING_SITE = """
+from test_redact_cuts import FAKE_KEYS, printed, verdict
+
+def test_a_site_that_leaks(capsys):
+    key = FAKE_KEYS["GOOGLE_API_KEY"]
+    print("the first ten: " + key[:10] + " and more")
+    out = printed(capsys)
+    verdict("a leaking site", [out], key)
+"""
+
+
+def test_a_failing_leak_test_names_a_count_and_echoes_no_part_of_the_key(tmp_path):
+    """Run a leak test against a site that leaks, in a subprocess (as P3-10's W1 does), and look at everything it
+    printed. A check that reads stdout without taking it out of capture, or that puts the output into an `assert`'s
+    message, would have pytest echo the fragment. The environment carries dummies for the real keys, so nothing the
+    child prints can be a real key."""
+    (tmp_path / "test_child.py").write_text(LEAKING_SITE)
+    dummies = {"ANTHROPIC_API_KEY": "dummy-anthropic-key-0123456789ab", "ELEVENLABS_API_KEY": "dummy-eleven-key-0123456789abcd",
+               "GOOGLE_API_KEY": "dummy-google-key-0123456789abcdef"}
+    env = {**os.environ, **dummies, "PYTHONPATH": os.pathsep.join([str(ROOT / "tests"), str(ROOT)])}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+                           str(tmp_path / "test_child.py")], cwd=tmp_path, capture_output=True, text=True, env=env,
+                          timeout=120)
+    everything = done.stdout + done.stderr
+    echoed = max(longest_run(everything, key) for key in FAKE_KEYS.values())
+    failed_with_a_count = done.returncode == 1 and "a part of the key was printed (10 characters)" in everything
+    assert failed_with_a_count, "the leak test did not fail the way it should"
+    assert echoed < RUN, f"pytest's report echoed {echoed} characters of a key"
+
+
+def test_the_verdict_fails_on_a_run_a_raise_and_an_unmasked_key():
+    """The checker itself: each of its three failures fires, and its message holds a count, never a character."""
+    key = FAKE_KEYS["GOOGLE_API_KEY"]
+    verdict("quiet", ["nothing here"], key)  # no hit, no raise, no mask asked: passes
+    verdict("masked", ["a *** here"], key, masked=True)
+    cases = [(dict(texts=["x " + key[5:5 + RUN] + " y"]), "a part of the key was printed (8 characters)"),
+             (dict(texts=["x " + key[5:5 + RUN - 1] + " y"], raised="AttributeError"), "raised AttributeError"),
+             (dict(texts=[], masked=False), "was not masked")]
+    for kwargs, said in cases:
+        with pytest.raises(pytest.fail.Exception) as failed:
+            verdict("site", key=key, **kwargs)
+        message = str(failed.value)
+        assert said in message and longest_run(message, key) < RUN, said
 
 
 # --- the sites that were already safe (pinned, rows 6) ------------------------------------------------------------------
