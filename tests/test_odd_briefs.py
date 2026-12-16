@@ -5,11 +5,13 @@ A folder or non-UTF-8 text gave a traceback, a FIFO a hang.
 The cells below follow the spec's state table (rows 1-14) and the design check's E1-E8. S = build/<slug>/brief.key,
 B = build/<slug>/brief.md. Every test that could block on a FIFO runs under `deadline` (4 s)."""
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from pilot_world import BRIEF as PILOT_BRIEF
 from pilot_world import pilot_fixture, world_fixture  # noqa: F401
 from test_brief import (  # noqa: F401
     BRIEF,
@@ -75,7 +77,7 @@ def way_out_is_right(which, shape, message, path):
         assert "delete the link, not the folder" in message
     if which == "S":
         assert S_WAY.format(path=path) in message and "counts as written without a brief" in message
-        assert "run_report.md's Brief line" in message
+        assert "the last run's Brief line in run_report.md" in message
         assert last_line(message).startswith("python -c ") and last_line(message).endswith(f"> {path}")
     else:
         assert B_WAY in message
@@ -222,7 +224,7 @@ def test_row_5_a_brief_md_without_its_stamp_is_refused_whether_or_not_a_script_e
     message = usage_error(capsys, "--script-only", *argv, monkeypatch=monkeypatch)
 
     assert str(build / "brief.md") in message and "brief.key is not" in message
-    assert f"key {brief_key(BRIEF)}" in message and "run_report.md's Brief line" in message
+    assert f"key {brief_key(BRIEF)}" in message and "the last run's Brief line in run_report.md" in message
     assert last_line(message).startswith("python -c ") and last_line(message).endswith(f"> {build / 'brief.key'}")
     assert "delete brief.md" not in message and "really was written without a brief" not in message
     assert snapshot(build) == before and len(calls) == n, "no 'none' stamp, nothing called"
@@ -800,3 +802,110 @@ def test_a_stamped_build_whose_brief_md_is_not_that_brief_is_refused_early_befor
 
     assert f"stamped with a brief (key {brief_key(BRIEF)}), but its brief.md is not that brief" in message
     assert snapshot(build) == before and len(calls) == n
+
+
+# --- P1-24: the P1-23 review's leftovers ----------------------------------------------------------------------------------
+
+def test_n6_a_hand_placed_brief_md_with_a_bom_and_no_stamp_prints_the_key_the_command_writes(
+        tmp_path, monkeypatch, calls, build, capsys):
+    """Row 1. E1 on a started script: the key in the message is `brief_key` of the brief without its BOM, and the
+    printed command (utf-8-sig) writes that same key; the rerun goes on briefed. Mutant: no BOM strip in the message."""
+    briefed(tmp_path, monkeypatch)
+    (build / "brief.key").unlink()
+    (build / "brief.md").write_bytes(b"\xef\xbb\xbf" + BRIEF.encode())
+    n = len(calls)
+    message = usage_error(capsys, "--script-only", monkeypatch=monkeypatch)
+    printed = re.search(r"shows key ([0-9a-f]{16}), then restore", message).group(1)
+
+    run_the_way_out(message)
+
+    assert (build / "brief.key").read_text() == printed == brief_key(BRIEF)
+    capsys.readouterr()
+    rerun(monkeypatch)
+    assert "using the one this script was written with" in capsys.readouterr().out and len(calls) == n
+
+
+def test_n10_an_odd_seed_brief_key_gives_exactly_one_reject_line_that_holds_the_command(
+        folder, monkeypatch, calls, build, capsys):
+    """Row 2 (E1). The reason ends in a command on its own line; the reject line joins it: one line, with `python -c`
+    inside it, and no output line of its own that starts with the command. Mutant: no join."""
+    seed_run(monkeypatch, folder)
+    (folder / "brief.key").unlink()
+    (folder / "brief.key").mkdir()
+    for name in ("chapter_02.json", "script.json", "script.meta.json"):
+        (build / name).unlink()
+    capsys.readouterr()
+
+    rerun(monkeypatch)
+
+    lines = capsys.readouterr().out.splitlines()
+    rejects = [x for x in lines if x.startswith("• script: not seeding")]
+    assert len(rejects) == 1 and "python -c" in rejects[0]
+    assert not [x for x in lines if x.startswith("python -c")]
+
+
+def test_row_4_the_mismatch_refusal_has_three_ways_out_in_order_and_the_middle_one_works(
+        tmp_path, monkeypatch, calls, build, capsys):
+    """Wording 2 and E1 of the design check: `--brief <work>/brief.md` goes on with the edit that is there."""
+    briefed(tmp_path, monkeypatch)
+    drop_script(build)
+    (build / "brief.md").write_text(OTHER_BRIEF)
+
+    message = usage_error(capsys, "--script-only", monkeypatch=monkeypatch)
+
+    topic, here, delete = (message.index("--brief <the topic's brief.md>"), message.index("--brief <work>/brief.md"),
+                           message.index("delete brief.key and brief.md"))
+    assert topic < here < delete and "to use the brief.md that is there" in message
+    n = len(calls)
+    run_cli(monkeypatch, "topic", "--brief", str(build / "brief.md"), "--script-only")
+    assert (build / "brief.key").read_text() == brief_key(OTHER_BRIEF)
+    assert calls[n][0] == "outline" and all(c[2].startswith("Research brief") and "5 sigma" in c[2] for c in calls[n:])
+
+
+def test_row_3_both_way_outs_point_at_the_last_runs_brief_line(tmp_path, monkeypatch, calls, build, capsys):
+    briefed(tmp_path, monkeypatch)
+    (build / "brief.key").unlink()
+    assert "the last run's Brief line in run_report.md" in usage_error(capsys, "--script-only", monkeypatch=monkeypatch)
+    make_shape(build / "brief.key", "folder", "")  # brief.key's own way out, for an odd shape
+    assert "the last run's Brief line in run_report.md" in usage_error(capsys, "--script-only", monkeypatch=monkeypatch)
+
+
+@pytest.fixture
+def topics_pilot(pilot):
+    """The pilot with a second topic folder, `topics/x`, whose brief.md the tests damage."""
+    pilot.other = pilot.src.parent / "x"
+    pilot.other.mkdir()
+    return pilot
+
+
+def find_refusal(pilot):
+    with deadline(), pytest.raises(make_pilot.Refusal) as e:
+        make_pilot.find_source(None, pilot.work)
+    return str(e.value)
+
+
+@fifo
+def test_row_5_a_pipe_at_a_topics_brief_md_is_a_refusal_not_a_hang(topics_pilot):
+    os.mkfifo(topics_pilot.other / "brief.md")
+    message = find_refusal(topics_pilot)
+    assert f"{topics_pilot.other / 'brief.md'} can't be read (not a file (a folder or pipe))" in message
+    assert "--from topics/NAME" in message and "\n" not in message
+
+
+@pytest.mark.parametrize("shape,what", [("folder", "not a file (a folder or pipe)"), ("nonutf8", "not UTF-8 text"),
+                                        ("dangling", "FileNotFoundError"), ("link_to_folder", "not a file (a folder or pipe)")])
+def test_rows_6_7_and_e2_each_unreadable_topic_brief_says_what_is_wrong(topics_pilot, shape, what):
+    make_shape(topics_pilot.other / "brief.md", shape, "x")
+    assert f"{topics_pilot.other / 'brief.md'} can't be read ({what})" in find_refusal(topics_pilot)
+
+
+def test_row_8_regular_briefs_match_with_and_without_a_bom_and_through_a_link(topics_pilot):
+    """As before: the pilot's kept brief is found by content in the one topic that holds it."""
+    src = topics_pilot.src
+    assert make_pilot.find_source(None, topics_pilot.work) == src
+    (src / "brief.md").write_bytes(b"\xef\xbb\xbf" + PILOT_BRIEF.encode())
+    assert make_pilot.find_source(None, topics_pilot.work) == src, "one leading BOM is not part of the brief"
+    (src / "brief.md").unlink()
+    (topics_pilot.other / "real.md").write_text(PILOT_BRIEF)
+    (src / "brief.md").symlink_to(topics_pilot.other / "real.md")
+    assert make_pilot.find_source(None, topics_pilot.work) == src, "a link to a valid brief is read through"

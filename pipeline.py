@@ -134,7 +134,7 @@ def _way_out(path: Path, what: str, veo: bool = False) -> str:
         key = _key_of_kept_brief(path.parent)
         shown = f"key {key}" if key else "the key it was written with"
         return (f"{delete}, then write the brief's key into a new file at {path} (a build with no {path.name} counts "
-                f"as written without a brief; check that run_report.md's Brief line shows {shown}), from the "
+                f"as written without a brief; check that the last run's Brief line in run_report.md shows {shown}), from the "
                 f"project folder:\n{_stamp_command(path.with_name(config.BRIEF_FILE), path)}")
     if path.name == config.BRIEF_FILE:
         return f"{delete}, then rerun with --brief <the topic's {config.BRIEF_FILE}>"
@@ -200,7 +200,7 @@ def _check_brief_records(work: Path) -> None:
     if recorded is None and text is not None:
         key = brief_key(text.removeprefix("\ufeff"))
         raise BadRecord(kept, f"is there but {stamp.name} is not, so what the script was written with is unknown",
-                        f"check that run_report.md's Brief line shows key {key}, then restore the stamp from the "
+                        f"check that the last run's Brief line in run_report.md shows key {key}, then restore the stamp from the "
                         f"project folder:\n{_stamp_command(kept, stamp)}")
 
 
@@ -216,8 +216,9 @@ def _stamped_without_its_brief(work: Path) -> str | None:
         if started:  # the old refusal in `_brief_conflict` says it, and names what to delete
             return None
         return (f"this build is stamped with a brief (key {recorded}), but its {config.BRIEF_FILE} is not that brief; "
-                f"rerun with --brief <the topic's {config.BRIEF_FILE}>, or, to write the script without a brief, "
-                f"delete {config.BRIEF_KEY_FILE} and {config.BRIEF_FILE}")
+                f"rerun with --brief <the topic's {config.BRIEF_FILE}> (or rerun with --brief "
+                f"<work>/{config.BRIEF_FILE} to use the {config.BRIEF_FILE} that is there), or, to write the script "
+                f"without a brief, delete {config.BRIEF_KEY_FILE} and {config.BRIEF_FILE}")
     way = f"rerun with --brief <the topic's {config.BRIEF_FILE}>"
     if not started:  # no script exists yet: this is true
         way += f", or, to write the script without a brief, delete {config.BRIEF_KEY_FILE}"
