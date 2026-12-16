@@ -5,15 +5,15 @@ import os
 import pytest
 from test_brief import build, calls, folder, reject_lines, seed_run  # noqa: F401
 from test_odd_records import deadline, make_shape, outcome, snapshot  # noqa: F401
-from test_veo_record import film_fixture, OFF  # noqa: F401
+from test_veo_record import OFF, film_fixture  # noqa: F401
 
 import config
 
 
 # (a) An odd ai_video record between runs, a refusal, the fix the refusal names (delete it), then a run with no
-# flag. The person said off in run 1. Invariant (D35, D20): the later run buys no Veo.
+# flag. The person said off in run 1. D35: no record means on by default, so the refusal says so (finding A).
 @pytest.mark.parametrize("shape", ["folder", "dangling", "loop", "fifo", "nonutf8"])
-def test_a_the_odd_ai_video_record_is_refused_then_deleted_as_it_says_and_the_next_run_still_buys_no_veo(
+def test_a_the_odd_ai_video_record_is_refused_with_what_deleting_does_and_after_deleting_it_the_default_is_on(
         film, capsys, shape):
     film.run("--no-ai-video")
     assert film.record() == OFF and film.veos == []
@@ -24,21 +24,26 @@ def test_a_the_odd_ai_video_record_is_refused_then_deleted_as_it_says_and_the_ne
     with deadline(), pytest.raises(SystemExit) as stop:
         film.run()
     assert stop.value.code == 2 and film.veos == []
-    capsys.readouterr()
+    refusal = capsys.readouterr().err
+    # The refusal must not read as "delete it and carry on": a build with no record is on by default (D35), so it
+    # says what to write, and what deleting alone does (P1-20 fix 1, finding A).
+    assert "write `off` (or `on`)" in refusal and "no record is on by default" in refusal, refusal
 
     with deadline(), pytest.raises(SystemExit) as stop:
         film.run("--estimate")
     assert stop.value.code == 2 and film.veos == []
 
-    if path.is_dir() and not path.is_symlink():  # the refusal says "fix or delete the file"
+    if path.is_dir() and not path.is_symlink():
         path.rmdir()
     else:
         path.unlink()
     with deadline():
         film.run()
 
-    assert film.veos == [], ("the build said off in run 1; after the odd record was deleted, a run with no flag "
-                             f"bought {len(film.veos)} Veo clip(s)")
+    # D35's documented behaviour, pinned: with no record the default applies, and the default is on. The person
+    # was told so by the refusal, which is the fix; the record is not kept a second time (that copy could have the
+    # same odd shapes).
+    assert len(film.veos) == 2, "no record: Veo is on by default (D35)"
 
 
 # (b) Run 1 writes style, ai_video and seed through links into another build (records and a folder). Run 2 writes

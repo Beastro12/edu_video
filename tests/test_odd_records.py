@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from pilot_world import pilot_fixture, world_fixture  # noqa: F401
 from test_brief import BRIEF, OUTLINE, build, calls, drop, folder, reject_lines, rerun, seed_run  # noqa: F401
-from test_veo_record import film_fixture, stat_of  # noqa: F401  (film_fixture is the `film` fixture)
+from test_veo_record import film_fixture, out, stat_of  # noqa: F401  (film_fixture is the `film` fixture)
 
 import config
 import pipeline
@@ -101,7 +101,18 @@ RECORDS = {  # name: (file name, a valid text, the reader, the value it returns 
 # --- reading: style and ai_video (exit 2, one line) ---------------------------------------------------------------
 
 READ_RAISES = {"folder": "is a folder", "dangling": "is a link to nothing", "loop": "is a link to nothing",
-               "link_to_folder": "is a folder", "fifo": "is not a file", "nonutf8": "cannot be read"}
+               "link_to_folder": "is a link to a folder", "fifo": "is not a file", "nonutf8": "cannot be read"}
+VEO_WAY_OUT = "write `off` (or `on`) into a new file at {path}: a build with no record is on by default and may buy Veo clips"
+
+
+def way_out_is_right(record, shape, message, path):
+    """The way out each record names: style, as before (S2 aside); ai_video says what deleting does (A, E3)."""
+    if shape == "link_to_folder":  # S2: `rm -r` on a folder's advice would empty the link's target
+        assert "delete the link, not the folder" in message and f"({path.parent / 'real-folder'})" in message
+    if record == "ai_video":
+        assert VEO_WAY_OUT.format(path=path) in message and "fix or delete the file" not in message
+    elif shape != "link_to_folder":
+        assert "fix or delete the file" in message
 
 
 @pytest.mark.parametrize("shape", SHAPES)
@@ -116,7 +127,8 @@ def test_the_reader_says_none_only_when_nothing_is_there_and_names_the_file_othe
             with pytest.raises(ValueError) as e:
                 reader(work)
             message = str(e.value)
-            assert str(work / name) in message and READ_RAISES[shape] in message and "fix or delete the file" in message
+            assert str(work / name) in message and READ_RAISES[shape] in message
+            way_out_is_right(record, shape, message, work / name)
             assert "\n" not in message
         else:
             assert reader(work) == (None if shape == "absent" else value), "a link to a valid file is read through"
@@ -139,7 +151,8 @@ def test_an_odd_style_or_ai_video_record_is_a_usage_error_before_anything_is_mad
     err = capsys.readouterr().err.strip().splitlines()
     assert "Traceback" not in "\n".join(err)
     last = err[-1]
-    assert str(film.work / name) in last and READ_RAISES[shape] in last and "fix or delete the file" in last
+    assert str(film.work / name) in last and READ_RAISES[shape] in last
+    way_out_is_right(record, shape, last, film.work / name)
     assert snapshot(film.work) == before and film.veos == [] and film.images == []
     assert not (film.work / "run_report.md").exists()
 
@@ -238,7 +251,7 @@ def seed_rerun(monkeypatch, folder, build, capsys, damage):
 
 
 SEED_REJECTS = {"folder": "is a folder", "dangling": "is a link to nothing", "loop": "is a link to nothing",
-                "link_to_folder": "is a folder", "fifo": "is not a file", "nonutf8": "cannot be read"}
+                "link_to_folder": "is a link to a folder", "fifo": "is not a file", "nonutf8": "cannot be read"}
 
 
 @pytest.mark.parametrize("shape", sorted(SEED_REJECTS))
@@ -465,3 +478,301 @@ def test_a_record_that_is_a_link_to_nothing_refuses_the_run_and_deleting_it_lets
     assert (film.work / "run_report.md").exists() and film.images, "the rerun made its pictures"
     assert (film.work / config.VEO_FILE).read_text() == "off\n"
     assert (film.work / config.STYLE_FILE).read_text().strip() == config.STYLE
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------------------------
+
+# C1: a link is never "unchanged". Its target can change later, and this build's choice with it.
+
+def test_c1_a_link_to_another_builds_off_is_replaced_so_that_the_other_turning_on_cannot_buy_veo(film, tmp_path):
+    """The reviewer's sequence: A's ai_video is a link to B's `off`; A runs --no-ai-video; B turns on; A reruns with
+    no flag: 2 Veo clips on 23690f9."""
+    other = tmp_path / "other-build" / "ai_video"
+    other.parent.mkdir(parents=True)
+    other.write_text("off\n")
+    film.work.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(other)
+
+    film.run("--no-ai-video")
+    assert not (film.work / config.VEO_FILE).is_symlink() and film.record() == "off\n"
+    assert other.read_text() == "off\n", "the target is untouched"
+
+    other.write_text("on\n")  # the other build turns Veo on
+    film.run()
+
+    assert film.veos == [], "this build said off itself; nothing the other build does reaches it"
+    assert film.record() == "off\n"
+
+
+@pytest.mark.parametrize("target, flag, written", [("off\n", "--no-ai-video", "off\n"), ("on\n", "--no-ai-video", "off\n"),
+                                                   ("on\n", "--ai-video", "on\n"), ("off\n", "--ai-video", "on\n")])
+def test_c1_a_link_to_a_file_is_replaced_by_the_choice_the_run_writes(film, tmp_path, target, flag, written):
+    """E6: a link to a file that says `on`, with --no-ai-video, is replaced by `off` (true before; pinned)."""
+    real = tmp_path / "real"
+    real.write_text(target)
+    film.work.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(real)
+
+    film.run(flag)
+
+    assert not (film.work / config.VEO_FILE).is_symlink() and film.record() == written
+    assert real.read_text() == target
+
+
+def test_c1_v2_a_default_on_run_writes_nothing_and_leaves_a_link_that_reads_on(film, tmp_path):
+    real = tmp_path / "real"
+    real.write_text("on\n")
+    film.work.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(real)
+
+    film.run()
+
+    assert (film.work / config.VEO_FILE).is_symlink() and real.read_text() == "on\n", "D35: default-on writes nothing"
+    assert len(film.veos) == 2
+
+
+def test_an_estimate_with_a_link_at_ai_video_writes_nothing_and_reads_through_it(film, tmp_path, out):
+    real = tmp_path / "real"
+    real.write_text("off\n")
+    film.work.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(real)
+    before = snapshot(film.work)
+
+    film.run("--estimate")
+
+    assert snapshot(film.work) == before and (film.work / config.VEO_FILE).is_symlink()
+    assert "• ai video: off (recorded in the build)" in out()
+
+
+def test_c1_a_link_that_cannot_be_replaced_still_says_what_it_read(film, tmp_path, monkeypatch, capsys):
+    """E2: the RecordNotSaved message names what a readable link says ('the build still says on')."""
+    real = tmp_path / "real"
+    real.write_text("on\n")
+    film.work.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(real)
+    real_write = pipeline._write_text
+
+    def write(path, text):
+        if Path(path).name == config.VEO_FILE:
+            raise OSError("disk full")
+        return real_write(path, text)
+
+    monkeypatch.setattr(pipeline, "_write_text", write)
+    with pytest.raises(SystemExit) as stop:
+        film.run("--no-ai-video")
+
+    assert stop.value.code == 1
+    assert "the build still says on" in capsys.readouterr().err and (film.work / config.VEO_FILE).is_symlink()
+
+
+def test_c1_s_a_link_at_style_is_replaced_even_when_its_target_says_the_runs_style(tmp_path):
+    work = tmp_path / "x"
+    work.mkdir()
+    real = tmp_path / "real-style"
+    real.write_text(config.STYLE + "\n")
+    (work / config.STYLE_FILE).symlink_to(real)
+
+    pipeline._record_style(work)
+
+    assert not (work / config.STYLE_FILE).is_symlink() and (work / config.STYLE_FILE).read_text() == config.STYLE
+    assert real.read_text() == config.STYLE + "\n"
+
+
+def test_c1_d_a_link_at_seed_is_replaced_even_when_its_target_says_the_seed(tmp_path):
+    work, seed = tmp_path / "x", tmp_path / "topic"
+    work.mkdir()
+    seed.mkdir()
+    real = tmp_path / "real-seed"
+    real.write_text(str(seed.resolve()))
+    (work / config.SEED_FILE).symlink_to(real)
+
+    pipeline._record_seed(work, seed)
+
+    assert not (work / config.SEED_FILE).is_symlink() and (work / config.SEED_FILE).read_text() == str(seed.resolve())
+    assert real.read_text() == str(seed.resolve())
+
+
+def test_d_a_seed_record_with_a_trailing_newline_is_not_rewritten_for_the_same_folder(tmp_path):
+    work, seed = tmp_path / "x", tmp_path / "topic"
+    work.mkdir()
+    seed.mkdir()
+    path = work / config.SEED_FILE
+    for ending in (b"\n", b"\r\n"):
+        path.write_bytes(str(seed.resolve()).encode() + ending)
+        os.utime(path, ns=(10**18, 10**18))
+        before = stat_of(path)
+
+        pipeline._record_seed(work, seed)
+
+        assert stat_of(path) == before, f"{ending!r}: the same record as the reader sees it"
+    path.write_text(str(seed.resolve()) + "\n\n")  # two newlines: not the same record
+    pipeline._record_seed(work, seed)
+    assert path.read_text() == str(seed.resolve())
+
+
+# A (E3, E6): the refusal says what deleting does, for an invalid value too, and never says to write into the odd file.
+
+@pytest.mark.parametrize("bad", [b"maybe\n", b"", b"ON\n"], ids=repr)
+@pytest.mark.parametrize("via_link", [False, True], ids=["file", "link"])
+def test_an_invalid_ai_video_value_says_what_deleting_it_does(film, capsys, bad, via_link):
+    path = film.work / config.VEO_FILE
+    film.work.mkdir(parents=True)
+    if via_link:
+        (film.work / "real").write_bytes(bad)
+        path.symlink_to(film.work / "real")
+    else:
+        path.write_bytes(bad)
+
+    with pytest.raises(SystemExit) as stop:
+        film.run("--estimate")
+
+    err = capsys.readouterr().err
+    assert stop.value.code == 2 and "which is not on or off; delete it, then write `off` (or `on`) into a new file at " in err
+    assert f"{path}: a build with no record is on by default and may buy Veo clips" in err
+    assert "fix or delete" not in err
+
+
+def test_the_refusal_never_tells_anyone_to_write_into_the_odd_file(film, capsys):
+    """On a FIFO that blocks; on a link to nothing or to a folder it writes outside the build."""
+    (film.work / config.VEO_FILE).parent.mkdir(parents=True)
+    (film.work / config.VEO_FILE).symlink_to(film.work / "elsewhere")
+    with pytest.raises(SystemExit):
+        film.run()
+    err = capsys.readouterr().err
+    assert "delete it, then write" in err and "write `off` (or `on`) into the file" not in err
+
+
+# S2: a link to a folder says so: `rm -r` on "is a folder" would empty the link's target.
+
+@pytest.mark.parametrize("record", RECORDS)
+def test_s2_a_link_to_a_folder_is_called_a_link_and_the_advice_spares_the_folder(film, capsys, record):
+    name, valid, _, _ = RECORDS[record]
+    make_shape(film.work / name, "link_to_folder", valid)
+    with pytest.raises(SystemExit):
+        film.run("--estimate")
+    err = capsys.readouterr().err
+    assert f"is a link to a folder ({film.work / 'real-folder'})" in err and "delete the link, not the folder" in err
+    assert "is a folder, not a file" not in err
+
+
+# S1: a regular file swapped for a FIFO between the type check and the open must not hang the run. The hook swaps
+# once, at the first of: `os.stat` of the path (after the real call: the check passed) or `os.open` of it (before the
+# real call). On 23690f9 the stat comes first and the blocking open follows.
+
+@pytest.fixture
+def swap_for_fifo(monkeypatch):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no os.mkfifo here")
+
+    def arm(path: Path):
+        done = []
+        real_stat, real_open = os.stat, os.open
+
+        def swap():
+            os.unlink(path)
+            os.mkfifo(path)
+            done.append(1)
+
+        def stat_(p, *args, **kwargs):
+            result = real_stat(p, *args, **kwargs)
+            if not done and str(p) == str(path):  # compared as strings: pathlib's own stat would recurse
+                swap()
+            return result
+
+        def open_(p, *args, **kwargs):
+            if not done and str(p) == str(path):
+                swap()
+            return real_open(p, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat_)
+        monkeypatch.setattr(os, "open", open_)
+        return done
+
+    return arm
+
+
+@pytest.mark.parametrize("record", RECORDS)
+def test_s1_a_record_swapped_for_a_fifo_after_the_check_is_the_non_file_outcome_not_a_hang(tmp_path, swap_for_fifo, record):
+    name, valid, reader, _ = RECORDS[record]
+    work = tmp_path / "x"
+    make_shape(work / name, "file", valid)
+    done = swap_for_fifo(work / name)
+
+    with deadline(), pytest.raises(ValueError) as e:
+        reader(work)
+
+    assert done == [1] and stat.S_ISFIFO(os.lstat(work / name).st_mode), "the swap happened, once"
+    assert "is not a file" in str(e.value) and str(work / name) in str(e.value)
+
+
+def test_s1_the_seed_writer_and_reader_survive_the_same_swap(tmp_path, swap_for_fifo):
+    work, seed = tmp_path / "x", tmp_path / "topic"
+    seed.mkdir()
+    make_shape(work / config.SEED_FILE, "file", "/some/other/folder")
+    done = swap_for_fifo(work / config.SEED_FILE)
+
+    with deadline():
+        pipeline._record_seed(work, seed)  # reads the record: the swap makes it unreadable, so it is replaced
+
+    assert done == [1] and (work / config.SEED_FILE).read_text() == str(seed.resolve())
+
+
+def test_s1_the_seed_reader_says_it_is_not_a_file_after_the_swap(folder, monkeypatch, calls, build, capsys, swap_for_fifo):
+    seed_run(monkeypatch, folder)
+    drop(build, "chapter_02.json", "script.json", "script.meta.json")
+    done = swap_for_fifo(build / "seed")
+    capsys.readouterr()
+
+    with deadline():
+        rerun(monkeypatch)
+
+    lines = reject_lines(capsys.readouterr().out)
+    assert done == [1] and len(lines) == 1 and "is not a file" in lines[0], lines
+
+
+def test_s1_the_pilot_reader_survives_the_same_swap(tmp_path, swap_for_fifo):
+    path = tmp_path / "record"
+    path.write_text("flat\n")
+    done = swap_for_fifo(path)
+
+    with deadline():
+        assert make_pilot.read_text_file(path) is None
+
+    assert done == [1] and stat.S_ISFIFO(os.lstat(path).st_mode)
+
+
+# S3: the three gaps the reviewer's mutants found.
+
+def test_s3_r4_a_seed_record_ending_in_two_newlines_loses_one_and_is_rejected(folder, monkeypatch, calls, build, capsys):
+    out = seed_rerun(monkeypatch, folder, build, capsys,
+                     lambda p: p.write_bytes(str(folder.resolve()).encode() + b"\n\n"))
+
+    lines = reject_lines(out)
+    assert len(lines) == 1 and "does not exist" in lines[0], "one newline is stripped, so `path\\n` remains"
+    assert [c[0] for c in calls] == ["chapter", "review"]
+
+
+@fifo
+def test_s3_r6_the_seed_writer_replaces_a_link_to_a_fifo_without_opening_it(tmp_path):
+    work, seed = tmp_path / "x", tmp_path / "topic"
+    work.mkdir()
+    seed.mkdir()
+    os.mkfifo(tmp_path / "pipe")
+    (work / config.SEED_FILE).symlink_to(tmp_path / "pipe")
+
+    with deadline():
+        pipeline._record_seed(work, seed)
+
+    assert not (work / config.SEED_FILE).is_symlink() and (work / config.SEED_FILE).read_text() == str(seed.resolve())
+    assert stat.S_ISFIFO(os.lstat(tmp_path / "pipe").st_mode), "the pipe itself is untouched"
+
+
+@pytest.mark.parametrize("device", ["/dev/zero", "/dev/null"])
+def test_s3_r15_the_pilot_reader_says_none_for_a_link_to_a_device(tmp_path, device):
+    """/dev/zero would read for ever (a memory error, not a hang); /dev/null reads as "" and would return text."""
+    if not os.path.exists(device):
+        pytest.skip(f"no {device} here")
+    (tmp_path / "record").symlink_to(device)
+
+    with deadline():
+        assert make_pilot.read_text_file(tmp_path / "record") is None
