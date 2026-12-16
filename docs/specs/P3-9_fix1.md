@@ -69,3 +69,31 @@ At `pipeline.py:911-913`, inside the same `_brief_conflict(...) is None` guard, 
 - `make check` is green under the shared lock.
 - Push wip/p3-9 after each commit.
 - Report: the commits, the suite count, the mutation table, and any deviation, with its reason.
+
+## Design check a638b (Opus, 2026-12-16): go, binding amendments E1–E9
+- **E1.** `class RecordNotSaved(OSError)` in pipeline.py, always built with one argument M (`str(e) == M`). In
+  `_record_veo`, wrap only the `_write_text` call: `except OSError as e: raise RecordNotSaved(M) from e`. The
+  `_recorded_veo` read and KeyboardInterrupt are untouched.
+- **E2.** M puts the binding parts first: "your Veo choice (<choice>) was NOT saved; rerun with <flag>"; then
+  "the build still says <on|off>" (rows 2–3); then the path, `type(e).__name__` and `e`. (`_stop` cuts at 300
+  characters, and an OSError text can carry a long `.partial-…` path.) Row 1's report assert checks
+  "rerun with" inside the `Outcome:` line.
+- **E3.** In `main`, wrap the `with run_report.recording(...)` block in
+  `try/except RecordNotSaved as e: print(e, file=sys.stderr); sys.exit(1)`.
+  - Not `sys.exit(str)`.
+  - Catch nothing broader: any other OSError keeps its traceback.
+  - Tests: `SystemExit.code == 1`; M exactly once in captured stderr; no "Traceback".
+- **E4.** Row 1 corrected: the run **stops in the script stage, before `get_script`**. The tests assert that
+  `script.json` is absent and that the report's Outcome starts with `stopped at script: RecordNotSaved`.
+- **E5.** New row 1b: no record, `--ai-video`, the ai_video write fails. Outcome as row 1, with choice `on`
+  and flag `--ai-video`; record after: none; 0 Veo requests.
+- **E6.** Rows 1–2 get a variant that fails inside `atomic_output`: patch `os.replace` to raise only for a
+  target named `config.VEO_FILE`. Assert the record's bytes are unchanged and no `*.partial*` file is left.
+  Add a mutation that writes without `atomic_output`, killed by this variant.
+- **E7.** Row 5 runs the failing-write fake for (no record, no flag), (off, `--no-ai-video`) and
+  (on, `--ai-video`). Each run finishes, the record is unchanged, and Veo requests are as today.
+- **E8.** S2: change tests/test_veo_record.py:526-527 to expect no hint without a key. Line 512 stays as the
+  key-present test. Add a mutation that removes the `available()` check.
+- **E9.** Comments:
+  - pipeline.py:912 → "first, before the style: a failed style write can't cost the Veo choice";
+  - pipeline.py:913 → "before get_script, like brief.key".
