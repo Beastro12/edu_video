@@ -534,12 +534,22 @@ def find_source(src_arg: str | None, pilot: Path) -> Path:
         raise Refusal(f"{pilot} holds no brief the pilot's script was made with, so the film's source can't be "
                       "found by content: say it with --from topics/NAME")
     matches = []
-    for brief in sorted(TOPICS.glob(f"*/{config.BRIEF_FILE}")):
-        try:
-            text = brief.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeDecodeError):
-            raise Refusal(f"{brief} is not UTF-8 text, so it can't be compared with the pilot's brief: "
-                          "say the source with --from topics/NAME") from None
+    # lexists, not glob: a link to nothing is a brief.md that can't be read, and must say so (P1-24 E2)
+    folders = sorted(d for d in TOPICS.iterdir() if d.is_dir()) if TOPICS.is_dir() else []
+    for brief in (d / config.BRIEF_FILE for d in folders if os.path.lexists(d / config.BRIEF_FILE)):
+        try:  # opened once, never blocking on a pipe (P1-24); one leading BOM is not part of the brief (utf-8-sig)
+            text = read_regular_text(brief).removeprefix("\ufeff")
+        except NotARegularFile:
+            what = "not a file (a folder or pipe)"
+        except UnicodeDecodeError:
+            what = "not UTF-8 text"
+        except OSError as e:
+            what = type(e).__name__
+        else:
+            what = None
+        if what:
+            raise Refusal(f"{brief} can't be read ({what}), so it can't be compared with the pilot's brief: "
+                          "say the source with --from topics/NAME")
         if text == kept:
             matches.append(brief.parent)
     if len(matches) != 1:
