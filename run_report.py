@@ -469,7 +469,7 @@ class Run:
         if not self.timeline.finished("scene clips"):
             return "## Audio\n\nNot reached: this run built no scene clips.\n"
         lines = _guarded("Audio", lambda: self._audio_lines(rows))
-        return "\n".join(["## Audio", "", *lines]) + "\n"
+        return "\n".join(["## Audio", "", *(f"- {line}" for line in lines)]) + "\n"  # a list: one line each in any viewer
 
     def _audio_lines(self, rows: list[SceneRow] | None) -> list[str]:
         levels = self.voice_levels
