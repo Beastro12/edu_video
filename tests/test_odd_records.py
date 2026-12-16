@@ -27,12 +27,17 @@ from scripts import make_pilot
 fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no os.mkfifo here")
 
 
+class Hung(BaseException):
+    """Not an Exception, let alone an OSError (as TimeoutError is): the code under test catches OSError, and would
+    swallow the alarm and report 'no record' instead of the hang."""
+
+
 @contextlib.contextmanager
 def deadline(seconds=4):
     """SIGALRM raises in the main thread, which interrupts a blocking open(): a FIFO read that waits for a
     writer fails the test instead of hanging the suite."""
     def hang(signum, frame):
-        raise TimeoutError(f"blocked for {seconds} s (a FIFO opened for reading?)")
+        raise Hung(f"blocked for {seconds} s (a FIFO opened for reading?)")
 
     old = signal.signal(signal.SIGALRM, hang)
     signal.alarm(seconds)
@@ -441,3 +446,22 @@ def test_copy_refuses_a_pilot_or_film_style_record_that_is_a_pipe_in_under_five_
 
     assert code == 2 and str(record) in capsys.readouterr().err
     assert not (pilot.film / "audio").exists()
+
+
+# --- a sequence of real runs: the refusal, the fix, the rerun --------------------------------------------------------
+
+@pytest.mark.parametrize("record", RECORDS)
+def test_a_record_that_is_a_link_to_nothing_refuses_the_run_and_deleting_it_lets_the_next_one_go_on(film, capsys, record):
+    name, valid, _, _ = RECORDS[record]
+    make_shape(film.work / name, "dangling", valid)
+    with pytest.raises(SystemExit) as stop:
+        film.run("--no-ai-video")
+    assert stop.value.code == 2 and film.veos == [] and film.images == []
+    capsys.readouterr()
+
+    (film.work / name).unlink()
+    film.run("--no-ai-video")
+
+    assert (film.work / "run_report.md").exists() and film.images, "the rerun made its pictures"
+    assert (film.work / config.VEO_FILE).read_text() == "off\n"
+    assert (film.work / config.STYLE_FILE).read_text().strip() == config.STYLE
