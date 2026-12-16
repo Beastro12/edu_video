@@ -473,3 +473,6 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-15 | — | — | (environment) | all | — | — | 2nd container replacement; all agent commits were on pushed wip/* branches (A8 held); nothing lost |
 | 2026-12-15 | a68c6 | Opus | reviewer | P1-14, P3-4 (redo fix round) | 2 | success | ACCEPT: both findings closed and their tests fail on broken variants; 840 real-signal runs, 0 failures; W1 (directory record crashes the write paths) → P1-19; 749 passed |
 | 2026-12-15 | ab084 | Sonnet | implementer | P1-14, P3-4 (redo) | 2 (fix) | success | review found no Critical |
+| 2026-12-16 | a514e | Opus | reviewer (design + code) | P3-7 r2 | 1 | success | NEEDS FIX: afd95's C1–C3 closed (probed at WORKERS=1 and 4), but C-1: the round's new gate and marker untested, 7/19 mutations survive; W1 two runs of one build defeat the single marker; W2 huge pid traceback; W3 a `running` folder bricks the build; W4 a title newline forges the Outcome; 849 passed |
+| 2026-12-16 | acca4 | Sonnet | implementer | P3-7 (redo) | 2 (fix) | needs fix | C-1 above: test helpers written and left unused; the marker design itself works as probed |
+| 2026-12-16 | a7c65 | Sonnet | implementer | P3-10 | 1 | pending review | 781 passed, 9 skipped; 30 mutations killed (2 after tightening its own tests); measured client_args vs httpx_client |
