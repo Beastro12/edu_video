@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pilot_world import World
 
 import config
 import ledger
@@ -22,6 +23,7 @@ import pipeline
 import qa
 import run_report
 from agents import ai_video, google_client, manim_agent, still_critic, voice
+from scripts import make_pilot
 from utils import load_json, save_json
 
 REAL_GET_SCRIPT = pipeline.get_script  # the film fixture fakes it
@@ -192,7 +194,7 @@ def test_a_run_follows_the_flag_then_the_record_then_the_default_and_records_onl
 def test_an_estimate_reads_the_record_and_the_flags_the_same_way_and_writes_nothing(film, out, row):
     record, flag, veos, after, line, switch = row
     if record is not None:
-        path = film.set_record(record)
+        film.set_record(record)
     before = film.files()
 
     film.run("--estimate", *flag)
@@ -638,9 +640,6 @@ def test_the_record_holds_on_or_off_and_a_newline_and_a_ledger_of_nothing_is_add
 
 def test_copy_does_not_carry_the_veo_record_and_the_printed_film_command_records_it_again(
         monkeypatch, tmp_path, media, small, real_google, capsys):
-    from pilot_world import World
-    from scripts import make_pilot
-
     monkeypatch.setattr(make_pilot, "TOPICS", tmp_path / "topics")
     world = World(monkeypatch, tmp_path, media)
     try:
