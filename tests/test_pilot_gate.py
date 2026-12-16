@@ -235,12 +235,14 @@ def test_a_marker_that_vanishes_meanwhile_was_a_run_that_ended(pilot, capsys, mo
 
         monkeypatch.setattr(os, "lstat", lstat)
     else:
-        real = os.listdir
+        real, calls = os.listdir, []
 
         def listdir(p="."):
             names = real(p)
             if Path(p) == path.parent:
-                path.unlink()
+                calls.append(p)
+                if len(calls) == 2:  # the first listing is the snapshot's; the second is the gate's
+                    path.unlink()
             return names
 
         monkeypatch.setattr(os, "listdir", listdir)

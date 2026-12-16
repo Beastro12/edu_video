@@ -1061,3 +1061,15 @@ def test_a_newline_in_a_title_or_a_topic_cannot_forge_the_outcome_line(tmp_path,
     assert outcome.startswith("stopped at") and outcome not in run_report.FINISHED
     header = (work / "run_report.md").read_text().split("\n## ", 1)[0]
     assert header.count("\n- **Outcome:**") == 1, "only the run's own Outcome starts a line"
+
+
+def test_a_running_folder_this_user_cannot_write_to_stops_a_recording_naming_the_path(tmp_path, monkeypatch):
+    work = tmp_path / "build" / "a-film"
+    running = work / config.RUNNING_DIR
+    running.mkdir(parents=True)
+    real = os.access  # these tests run as root, for whom every folder is writable
+    monkeypatch.setattr(os, "access", lambda p, mode, **k: False if Path(p) == running else real(p, mode, **k))
+    with pytest.raises(RuntimeError, match=f"{running} is a folder this user cannot write to"):
+        with record(work):
+            pytest.fail("the run must not start")
+    assert not (work / "run_report.md").exists()
