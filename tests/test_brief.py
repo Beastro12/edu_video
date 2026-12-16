@@ -145,7 +145,8 @@ def test_get_script_without_a_brief_sends_none_even_if_the_build_folder_holds_on
     pipeline.get_script("topic", 4, tmp_path, skip_critic=False)
 
     assert calls and all("Research brief" not in p for _, _, p in calls)
-    assert (tmp_path / "brief.md").read_text() == BRIEF
+    # P1-23: a stamp "none" written over a build keeps no brief.md: a brief left lying next to it is the old stamp's
+    assert not (tmp_path / "brief.md").exists() and (tmp_path / "brief.key").read_text() == "none"
 
 
 # --- the brief and the script it was written from ----------------------------
@@ -888,10 +889,29 @@ def test_a_crash_while_writing_the_record_leaves_the_old_one_whole_and_no_partia
     assert not list(build.glob("seed.partial*"))
 
 
-def test_with_the_whole_script_deleted_a_rerun_has_no_brief_and_seeds_nothing(folder, monkeypatch, calls, build, capsys):
-    """Scenario 8: nothing is started, so the kept brief is not adopted; the writer starts afresh without a brief."""
+def test_with_the_whole_script_deleted_a_rerun_goes_on_with_the_kept_brief(folder, monkeypatch, calls, build, capsys):
+    """Scenario 8, amended by P1-23 E4: a stamped build goes on with its kept brief until brief.key is deleted, script
+    or no script (it used to go on briefless and stamp "none": the crash in the outline call did the same). To go
+    briefless: delete the script files AND brief.key (and brief.md)."""
     seed_run(monkeypatch, folder)
     drop(build, "outline.json", "chapter_01.json", "chapter_02.json", "script.json", "script.meta.json")
+    capsys.readouterr()
+
+    rerun(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert f"• brief: using the one this script was written with ({build / 'brief.md'})" in out
+    assert (build / "brief.key").read_text() == brief_key(BRIEF), "no 'none' stamp"
+    assert (build / "seed").exists(), "the stamp did not change: the record stays, and the script comes back from it"
+    assert calls == [], "the reviewed script came back from its folder: no Claude call"
+
+
+def test_with_the_whole_script_and_the_stamp_deleted_a_rerun_has_no_brief_and_seeds_nothing(
+        folder, monkeypatch, calls, build, capsys):
+    """The way to go briefless that E3's advice names: delete the script, brief.key and brief.md."""
+    seed_run(monkeypatch, folder)
+    drop(build, "outline.json", "chapter_01.json", "chapter_02.json", "script.json", "script.meta.json",
+         "brief.key", "brief.md")
     capsys.readouterr()
 
     rerun(monkeypatch)
@@ -900,6 +920,7 @@ def test_with_the_whole_script_deleted_a_rerun_has_no_brief_and_seeds_nothing(fo
     assert calls[0][0] == "outline" and not calls[0][2].startswith("Research brief")
     assert "seeded" not in out and (build / "brief.key").read_text() == "none"
     assert not (build / "seed").exists(), "the stamp changed: the record went"
+    assert not (build / "brief.md").exists()
 
 
 def test_a_build_chapter_that_differs_from_the_seed_is_kept_and_named(folder, monkeypatch, calls, build, capsys):
@@ -1363,18 +1384,21 @@ def test_an_abandoned_runs_brief_stays_out_of_the_description_of_a_film_written_
     for name in SCRIPT_FILES:  # the script is thrown away; the brief and its stamp are left behind
         (build / name).unlink()
     assert (build / "brief.md").exists() and (build / "brief.key").exists()
-
     n = len(calls)
 
-    run_cli(monkeypatch, "topic", "--script-only")  # no refusal: no script file exists; written without a brief
+    # P1-23 E4: a plain rerun now goes on WITH the kept brief. To write the film without one, the person deletes the
+    # stamp and the kept brief too (what the conflict refusal says); the old brief is then not lying there at all.
+    (build / "brief.key").unlink()
+    (build / "brief.md").unlink()
+    run_cli(monkeypatch, "topic", "--script-only")
 
     assert len(calls) > n and all("Research brief" not in p for _, _, p in calls[n:])
     assert (build / "brief.key").read_text() == "none"
-    assert "## Sources" in (build / "brief.md").read_text(), "the old brief is still lying there"
+    assert not (build / "brief.md").exists()
     save_json(build / "manifest.json", {"title": "T", "scenes": [{"id": 1}, {"id": 2}]})
     capsys.readouterr()
 
     meta = metadata.write_metadata(build)
 
     assert meta["description"] == config.YOUTUBE_DESCRIPTION
-    assert NOT_THIS_BRIEF in capsys.readouterr().out
+    assert NOT_THIS_BRIEF not in capsys.readouterr().out, "no brief is lying there to be mentioned"

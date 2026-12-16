@@ -530,9 +530,6 @@ def test_the_estimate_is_made_with_the_arguments_estimate_would_use(film, monkey
         film.run(*flags)
         assert seen == wanted and [x[4] for x in seen] == [False, True], "typical and worst, with what --estimate passes"
         assert seen[0][0] in (12.0, 7.0) and seen[0][1] == film.work
-        # The film fixture's get_script is a fake that never stamps, so the kept brief.md is left without its brief.key,
-        # a state the pipeline never makes (P1-23 E1 refuses it). Drop it: the next pass is a run without a brief.
-        (film.work / "brief.md").unlink(missing_ok=True)
 
 
 def test_the_estimate_is_made_before_anything_of_the_script_stage(film, monkeypatch):

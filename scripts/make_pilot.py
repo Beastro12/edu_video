@@ -15,6 +15,7 @@ name is taken. It refuses a pilot that has not finished, because the review logs
 decided, and a log copied without its picture, or before it was done, would stop the film from
 making that picture. Nothing is written on a refusal. No paid call is made by either command."""
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -446,7 +447,8 @@ def brief_trouble(pilot: Path) -> str | None:
         except FileNotFoundError:  # there (lexists) but not openable: a link to nothing
             found.append(f"{name} is a link to nothing")
         except OSError as e:
-            found.append(f"{name} cannot be read ({type(e).__name__})")
+            what = "is a link that loops" if e.errno == errno.ELOOP else f"cannot be read ({type(e).__name__})"
+            found.append(f"{name} {what}")
     return "; ".join(found) or None
 
 

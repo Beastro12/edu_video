@@ -6,6 +6,7 @@
 """
 import argparse
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -106,9 +107,21 @@ class BadRecord(ValueError):
 
 
 def _stamp_command(brief_path: Path, key_path: Path) -> str:
-    """The one-line command that writes a brief's key (what `brief.key` holds) into `key_path`."""
-    return (f"python -c \"from utils import brief_key; print(brief_key(open('{brief_path}', encoding='utf-8-sig')"
-            f".read()), end='')\" > {key_path}")
+    """The command that writes a brief's key (what `brief.key` holds) into `key_path`, for a person to paste from the
+    project folder (P1-23). Both paths are quoted for the shell (a folder name may hold a space, a `$` or a `'`), the
+    brief's path is a Python literal inside the code, and the brief is read as `kept_brief` reads it (utf-8-sig), so the
+    key is the one `kept_brief` computes. It is always printed LAST and alone on its line: nothing follows it."""
+    code = (f"from utils import brief_key; print(brief_key(open({str(brief_path)!r}, encoding='utf-8-sig').read()), "
+            "end='')")
+    return f"python -c {shlex.quote(code)} > {shlex.quote(str(key_path))}"
+
+
+def _key_of_kept_brief(work: Path) -> str | None:
+    """The key of the brief.md in `work`, as `kept_brief` computes it, or None when it can't be read. For a message."""
+    try:
+        return brief_key(read_regular_text(work / config.BRIEF_FILE).removeprefix("\ufeff"))
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _way_out(path: Path, what: str, veo: bool = False) -> str:
@@ -118,9 +131,11 @@ def _way_out(path: Path, what: str, veo: bool = False) -> str:
     link_to_folder = what.startswith("is a link to a folder")
     delete = "delete the link, not the folder" if link_to_folder else "delete it"
     if path.name == config.BRIEF_KEY_FILE:  # P1-23: deleting alone makes a rerun go on as if there was no brief
-        return (f"{delete}, then write the brief's key into a new file at {path}: "
-                f"{_stamp_command(path.with_name(config.BRIEF_FILE), path)}; a build with no {path.name} "
-                "counts as written without a brief")
+        key = _key_of_kept_brief(path.parent)
+        shown = f"key {key}" if key else "the key it was written with"
+        return (f"{delete}, then write the brief's key into a new file at {path} (a build with no {path.name} counts "
+                f"as written without a brief; check that run_report.md's Brief line shows {shown}), from the "
+                f"project folder:\n{_stamp_command(path.with_name(config.BRIEF_FILE), path)}")
     if path.name == config.BRIEF_FILE:
         return f"{delete}, then rerun with --brief <the topic's {config.BRIEF_FILE}>"
     if veo:
@@ -176,16 +191,37 @@ def _recorded_brief(work: Path) -> str:
 def _check_brief_records(work: Path) -> None:
     """P1-23: the build's own brief.key and brief.md, before anything is made (the estimate included): BadRecord, one
     line naming the file, for a folder, a pipe, a link to nothing or a loop, a link to a folder, text that is not
-    UTF-8. And for a brief.md that has lost its stamp once the script has started: D23 counts a build with no stamp
-    as written without a brief, so the rerun would go on briefless and stamp "none" (wrong content). Builds from
-    before briefs have neither file; a first run may find either absent."""
+    UTF-8. And a brief.md with no brief.key, whether or not a script exists: the code never makes one (`_stamp_brief`
+    writes the stamp first), so it is a hand state, and D23's "no stamp counts as written without a brief" would stamp
+    "none" over a brief. One way out: restore the stamp. Builds from before briefs have neither file."""
     stamp, kept = work / config.BRIEF_KEY_FILE, work / config.BRIEF_FILE
     recorded = _read_record(stamp)
-    _read_record(kept)
-    if recorded is None and os.path.lexists(kept) and _script_started(work):
+    text = _read_record(kept)
+    if recorded is None and text is not None:
+        key = brief_key(text.removeprefix("\ufeff"))
         raise BadRecord(kept, f"is there but {stamp.name} is not, so what the script was written with is unknown",
-                        f"restore the stamp: {_stamp_command(kept, stamp)}; or, if the script really was written "
-                        f"without a brief, delete {kept.name}")
+                        f"check that run_report.md's Brief line shows key {key}, then restore the stamp from the "
+                        f"project folder:\n{_stamp_command(kept, stamp)}")
+
+
+def _stamped_without_its_brief(work: Path) -> str | None:
+    """P1-23 E2: why a run WITHOUT --brief can't go on, when the build is stamped with a real brief but has no kept
+    brief.md to go on with; None otherwise. Else the run would stamp "none" and write the script without the brief
+    (a crash in the outline call leaves exactly this: the stamp, no brief.md). Reads only."""
+    recorded = _recorded_brief(work)
+    if recorded == "none" or kept_brief(work) is not None:
+        return None
+    started = _script_started(work)
+    if os.path.lexists(work / config.BRIEF_FILE):
+        if started:  # the old refusal in `_brief_conflict` says it, and names what to delete
+            return None
+        return (f"this build is stamped with a brief (key {recorded}), but its {config.BRIEF_FILE} is not that brief; "
+                f"rerun with --brief <the topic's {config.BRIEF_FILE}>, or, to write the script without a brief, "
+                f"delete {config.BRIEF_KEY_FILE} and {config.BRIEF_FILE}")
+    way = f"rerun with --brief <the topic's {config.BRIEF_FILE}>"
+    if not started:  # no script exists yet: this is true
+        way += f", or, to write the script without a brief, delete {config.BRIEF_KEY_FILE}"
+    return f"this build is stamped with a brief (key {recorded}), but its {config.BRIEF_FILE} is missing; {way}"
 
 
 def _brief_conflict(work: Path, brief: str | None) -> str | None:
@@ -195,6 +231,9 @@ def _brief_conflict(work: Path, brief: str | None) -> str | None:
     if _recorded_brief(work) == brief_key(brief) or not _script_started(work):
         return None
     delete = "delete outline.json, chapter_*.json and script.json to write it again with this one"
+    if brief is None:  # P1-23 E3: also the stamp and the kept brief, or the rerun is refused again (the stamp is a brief's)
+        delete = (f"delete outline.json, chapter_*.json, script.json, {config.BRIEF_KEY_FILE} and {config.BRIEF_FILE} "
+                  "to write it again without one")
     if _recorded_brief(work) == "none":
         return (f"The script in {work} was written without a brief; this run has one. "
                 f"Rerun without --brief, or {delete}.")
@@ -203,14 +242,31 @@ def _brief_conflict(work: Path, brief: str | None) -> str | None:
     return f"The script in {work} was {what}. Rerun with the brief it was written from{kept}, or {delete}."
 
 
+def _drop_stale_brief(work: Path, brief: str | None) -> None:
+    """Remove the kept brief.md unless it is `brief` itself (a regular file with that text): it belongs to the stamp
+    being replaced. A link is removed, never followed."""
+    kept = work / config.BRIEF_FILE
+    if brief is not None and _record_shape(kept)[0] == "file" and not kept.is_symlink():
+        try:
+            if _read_record(kept) == brief:
+                return
+        except BadRecord:
+            pass
+    kept.unlink(missing_ok=True)
+
+
 def _stamp_brief(work: Path, brief: str | None) -> None:
     """Stamp the build with the brief (or none) its script is written from, or refuse to go on
-    with a script written from another."""
-    stamp = work / config.BRIEF_KEY_FILE
+    with a script written from another. P1-23: and keep brief.md in step with the stamp, here and not later: a changed
+    stamp removes a brief.md that is not this run's brief, writes the stamp, then (for a brief run) the brief, so
+    afterwards brief.md, when there, is always the brief of the current stamp. The only window left is "stamp written,
+    brief not yet", which main refuses (`_stamped_without_its_brief`)."""
+    stamp, kept = work / config.BRIEF_KEY_FILE, work / config.BRIEF_FILE
     shape = _refuse_in_the_way(stamp)  # P1-23: first. A folder or pipe at brief.key is RecordInTheWay, never a traceback
+    _refuse_in_the_way(kept)
     conflict = _brief_conflict(work, brief)
     if conflict:
-        raise RuntimeError(conflict)
+        raise RuntimeError(conflict)  # a refused run changes nothing: not the stamp, not the brief
     # A link is always rewritten as a regular file, whatever it reads (C1, P1-20): its target may be another build's stamp
     if shape != "file" or stamp.is_symlink() or _recorded_brief(work) != brief_key(brief):
         # The seed record (P3-4) belongs to the brief it was recorded under: a first or changed stamp ends it,
@@ -220,8 +276,11 @@ def _stamp_brief(work: Path, brief: str | None) -> None:
         if seed_record.is_dir() and not seed_record.is_symlink():  # P1-20 E4: only a folder is refused; a pipe or link is unlinked
             raise RecordInTheWay(f"{seed_record} is a folder, not a file; delete it, then rerun")
         seed_record.unlink(missing_ok=True)
+        _drop_stale_brief(work, brief)  # before the stamp: a crash then leaves the old stamp and no brief, not the reverse
         # before any generation, so a crash leaves a stamp that matches the files
-        _write_text(work / config.BRIEF_KEY_FILE, brief_key(brief))
+        _write_text(stamp, brief_key(brief))
+    if brief is not None:
+        keep_brief(brief, work)  # every run with a brief, so a stamp with no brief.md is a one-write window
 
 
 def _recorded_style(work: Path) -> str | None:
@@ -338,8 +397,8 @@ def _load_seed(seed: Path, brief: str) -> list[Path]:
     except (OSError, UnicodeDecodeError) as e:
         what = "is not UTF-8 text" if isinstance(e, UnicodeDecodeError) else _record_shape(key_path)[1]
         raise ValueError(f"the script in {seed} was reviewed with a different version of its brief "
-                         f"({key_path.name} cannot be read: it {what}): delete it, then write the brief's key "
-                         f"into a new file at {key_path}: "
+                         f"({key_path.name} cannot be read: it {what}): re-review the chapters, then delete it and "
+                         f"write the key into a new file at {key_path}, from the project folder:\n"
                          f"{_stamp_command(seed / config.BRIEF_FILE, key_path)}") from None
     if recorded != brief_key(brief):
         raise ValueError(f"the script in {seed} was reviewed with a different version of its brief "
@@ -451,6 +510,7 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
         return None, []
 
     def reject(why: str) -> tuple[None, list]:
+        why = " ".join(why.split("\n"))  # one line, even when the reason ends in a command on its own line
         print(f"• script: not seeding from the folder recorded in {record}: {why}")
         return None, []
 
@@ -1052,8 +1112,16 @@ def main():
             seed, seed_chapters = _recorded_seed(work, brief)
             recorded_seed = seed is not None
         # (any other --brief is never mixed with the record: D23's refusal comes first)
-    elif _script_started(work):
-        brief = kept_brief(work)  # a rerun: the script goes on with the brief it was written with
+    elif _script_started(work) or _recorded_brief(work) != "none":
+        # a rerun: the script goes on with the brief it was written with. P1-23 E2: and so does a build that is stamped
+        # with a brief but has no script yet (a crash in the outline call): it never silently goes briefless
+        try:
+            problem = _stamped_without_its_brief(work)
+        except BadRecord as e:  # a record turned odd since the early check
+            ap.error(str(e))
+        if problem:
+            ap.error(problem)  # before anything is made (the estimate included), and no run report is written
+        brief = kept_brief(work)
         if brief is not None:
             print(f"• brief: using the one this script was written with ({work / config.BRIEF_FILE})")
             seed, seed_chapters = _recorded_seed(work, brief)  # P3-4: a deleted chapter comes back from its folder
