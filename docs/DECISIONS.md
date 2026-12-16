@@ -216,6 +216,28 @@ narrations with room for 3 bought 8 before, exactly 3 now; 8 scenes (TTS + image
 latency) took ~3.5 s sequentially and ~1.35 s on 4 workers. Still open: two separate
 processes share the ledger file but not the lock.
 
+- **Ctrl-C on the parallel path (P1-14; 2026-11-21).** Ctrl-C no longer raises inside
+  concurrent.futures or threading. CPython 3.11 can leave a started worker unjoined
+  (`_adjust_thread_count` starts the thread before registering it), or end the shutdown wait
+  without recording a Veo job. So on the main thread, and only while SIGINT is Python's
+  default, `in_parallel` installs a handler that only records the press; the main loop does
+  the rest:
+  - It stops submitting, cancels what is queued, raises `stopping` and `interrupted` (a Veo job
+    in flight gives up and is recorded as assumed billed, with its film and run), and waits for
+    the futures in flight in `PARALLEL_POLL_S` steps.
+  - End order: shut the pool down, raise the guard, clear the flags, restore the handler, then
+    raise. A press is never turned into a normal return.
+  - Precedence: whichever came first wins. A press first raises KeyboardInterrupt; a worker
+    failure first is re-raised with a note that Ctrl-C was pressed.
+  - The handler never touches the Events while the main thread is inside their `set`/`clear`
+    (that deadlocks). A second press is harmless; Ctrl-\ kills at once and loses the ledger
+    entries of calls in flight.
+  - Under nohup, with a custom handler, or off the main thread, nothing is installed. The
+    sequential path has no handler; ai_video's poll records "assumed billed" under
+    `except BaseException` and re-raises.
+  - Known limit: a press in the few bytecodes after the handler is restored raises a bare
+    KeyboardInterrupt, with no failure note.
+
 **D18 — Scene clips are fast intermediates; the drift keeps zoompan on a 3× upscale.**
 The numbers here come from one run of `scripts/bench_stills.py` (4 cores; a 20 s scene at
 1080p30; the still is a seeded, textured 1344×768 test image, a hard case). Times are the
@@ -438,6 +460,24 @@ and the critic the same markdown brief: verified facts with their sources, and h
     per film.
   - Rewriting the script automatically when the brief changes: it would throw away hand edits
     to chapter files, which D9 keeps.
+
+- **Seeding and the `seed` record (P3-3, P3-4; 2026-11-21).**
+  - A brief whose folder holds `outline.json` (and `chapter_NN.json`) carries its reviewed
+    script. A run with `--brief` copies in whichever of those files the build lacks, never over a
+    file it has, and never when the build's outline is not the folder's. Only a folder whose
+    `brief.key` matches its own `brief.md` counts. The build is stamped first, so a crash
+    mid-copy leaves a stamp that matches the files.
+  - Seeding writes the folder's absolute path to `build/<slug>/seed` atomically, after the stamp
+    and before any copy, and keeps the brief at the same point. A rerun without `--brief` (or with
+    the kept copy) puts a deleted chapter or outline back from that folder with no Claude call,
+    only while the build lacks a file its outline lists, the folder exists, and the folder's
+    `brief.md` and `brief.key` both equal the build's stamp. Otherwise it prints one line saying
+    why, and the writer fills the gap with the kept brief.
+  - A first or changed stamp deletes the record first: the record belongs to the brief it was
+    made under. An explicit `--brief` from another folder meets the refusal first and is never
+    mixed with the record. Nothing paid is keyed by the record (D9 untouched).
+  - Not chosen: re-seeding without a record by searching `topics/` for a matching `brief.key`
+    (implicit, and two folders could match).
 
 **D24 — One lock file of exact versions, made with `pip freeze` on Linux / Python 3.11; `make
 check` also checks the installed versions (P1-11; 2026-10-14).**
