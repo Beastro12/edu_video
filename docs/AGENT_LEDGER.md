@@ -393,6 +393,25 @@ action. The pattern in my errors is facts about the code that I asserted without
 name key, the retime, the unit, the provider names. So when I write a spec, I name the file:line for
 each factual claim it makes about current code.
 
+**Addendum 2 (after P1-20, same day).** Two triggers fired again.
+- **Reviewer a272d: 3 successes in a row** (review, design check, re-review). This was not the
+  rubber-stamping A9 feared:
+  - in the code it was asked to accept, it found a money path that predates the diff (C1, reproduced:
+    2 Veo clips);
+  - it probed a TOCTOU window;
+  - it confirmed the two equivalent mutants instead of taking them on trust.
+
+  Nothing it accepted was broken later. What made the difference: it ran sequences across builds (a link
+  into another build, then that build changes). That is the class A9 says reviewers missed, now prompted
+  by the state-table rule.
+- **My specs: needs fix again, at every design check**, now including a refusal message that would
+  have sent a person to write into a FIFO.
+  - The A9 file:line rule caught nothing this time. My errors moved from facts about the code to advice
+    whose consequences I did not run.
+  - New habit: any instruction a message gives a person is a sequence, and I put it in the state table
+    as a row ("the person does what the message says; then what?"). The adversary's test (a) was
+    exactly that row.
+
 ## Actions taken (2026-10-16)
 
 | From | Change | Where |
@@ -541,3 +560,13 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | a8187 | Opus | design checker | P1-17/21/22 spec | 1 | success | GO-with-changes E1–E7: ran row 5 (reverse file order) on base, only the two known leaks; my planned end-of-test assert could not pass; the `_run` mutation would survive row 2 |
 | 2026-12-16 | main | Opus | orchestrator (spec) | P1-17/21/22 | — | needs fix | a stale line number (run_report.py:43, read before P3-8 moved it to :51; against my own A9-addendum rule) and the impossible assert above |
 | 2026-12-16 | a8caa | Sonnet | implementer | P1-17/21/22 | 1 | success (orchestrator-reviewed) | 16 tests, 5 mutations killed; one usage-limit stop, resumed with nothing lost; 1330 passed; row 5 run by the orchestrator: 1330 passed in reverse order |
+| 2026-12-16 | ad90f | Opus | design checker | P1-20 | 1 | success | GO-with-changes E1–E9: a FIFO hangs every record reader and writer (probed); the writers re-read through the readers; lstat would refuse a valid link; brief.key's silent "no brief" (→ P1-23); my non-UTF-8 style cell was wrong |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P1-20 | — | needs fix | the non-UTF-8 style cell and the "nothing made" claim above; then in fix 1, my new refusal text told people to write into the odd file (blocks on a FIFO, writes through a link) |
+| 2026-12-16 | aa8f8 | Sonnet | implementer | P1-20 | 1 | success | 84 tests, 21 mutations killed; one usage-limit stop, resumed, nothing lost; it found its own timeout was an OSError that a reader swallowed (a surviving mutant) and fixed it |
+| 2026-12-16 | a5fa5 | Haiku | adversary | P1-20 | 1 | success | (a) a real finding: the refusal sent the person to the deletion that turns Veo on, unsaid; it named the observable to change (adversary.md A9 rule, followed); (b), (c) held |
+| 2026-12-16 | a272d | Opus | reviewer | P1-20 | 1 | success | ACCEPT with C1 from before the diff: a link to a matching record is never rewritten, so another build's later change buys Veo (reproduced, 2 clips); S1 TOCTOU swap hangs; 3 test gaps |
+| 2026-12-16 | a272d | Opus | design checker | P1-20 fix 1 | 2 | success | GO-with-changes E1–E6: my "write off into it" would block on a FIFO or write through a link; the swap test must prove it hits the window |
+| 2026-12-16 | aa8f8 | Sonnet | implementer | P1-20 | 2 (fix) | success | 36 tests; 33 mutations killed, 2 equivalents reported as such, not claimed; 1434 passed |
+| 2026-12-16 | a272d | Opus | reviewer | P1-20 fix 1 | 3 | success | ACCEPT: the link matrix (7 rows, with a flip after each) shows C1 closed; both equivalents confirmed; no descriptor leak |
+| 2026-12-16 | a0889 | Opus | design checker | P1-23 | 1 | success | GO-with-changes E1–E8, Critical found by probe: my row 10 way out ("delete brief.key, rerun with --brief") is refused today, and that refusal's advice stamps "none", the very wrong content; the early check must precede the `--brief` read (a FIFO hangs there); a first run with odd records makes 5 paid calls before a traceback |
+| 2026-12-16 | main | Opus | orchestrator (spec) | P1-23 | — | needs fix | I wrote the "do what the message says" row (Addendum 2) but asserted its outcome without running it. The row is only worth something when it is probed; design checks now get it as an explicit question |

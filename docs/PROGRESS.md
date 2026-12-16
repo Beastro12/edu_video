@@ -1290,3 +1290,40 @@ fresh interpreter to show. A nit was left as is: test_docs_ids reads the docs wi
 harmless in a UTF-8 locale.
 
 NEXT — P1-20 fix round (in progress), then P1-23 (brief.key odd shapes), then the next-stop notes.
+
+## 2026-12-16 P1-20 accepted: the build records' odd shapes (seed, style, ai_video)
+- Each of the three records may now be:
+  - a folder;
+  - a link to a folder;
+  - a FIFO or device;
+  - a link to nothing or a loop;
+  - non-UTF-8 text.
+
+  Each of those is one line: exit 2 for style and ai_video, a reject line for seed. It is never a
+  traceback, a hang, or a silent "no record".
+- A real folder in a record's place is `RecordInTheWay`: exit 1, nothing bought.
+- Writers replace any link, so another build's later change can't flip this build's choice. Before
+  this, it could buy Veo (review C1).
+- The ai_video refusal says that deleting the record leaves the build on by default.
+- A shared non-blocking reader, `utils.read_regular_text`, is also used by the pilot tool.
+- Merged as one commit, 0528f6d: the total diff of wip/p1-20 (28abb89, 23690f9, 8ecbcc6, 227e6f4)
+  against its base ea976bd.
+- Specs: docs/specs/P1-20.md (E1–E9) and P1-20_fix1.md (E1–E6).
+- DECISIONS: amendments to D23, D25, D34 and D35; D35's known-limits line replaced. BACKLOG: P1-20
+  ticked; P1-23 (brief.key) is next.
+
+CHECKED:
+- Adversary a5fa5: 1 real finding (the refusal message), fixed; its file is committed.
+- Review a272d: ACCEPT twice. C1 reproduced and then closed: a 7-row link matrix, with the target
+  flipped after each run. 16 and then more own mutations. Both equivalents confirmed.
+- Implementer: 21 + 33 mutations killed.
+- I read `read_regular_text` and `_record_veo`'s link rule.
+- `make check`: 1434 passed on wip/p1-20; 1450 passed, 9 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs. All deviations were reviewed and kept. Among them: writers
+replace a link to a folder instead of refusing it, because replacing the link never touches the
+target.
+
+NEXT — P1-23 (brief.key odd shapes), then the next-stop notes for Pietro.

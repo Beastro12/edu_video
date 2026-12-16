@@ -479,6 +479,21 @@ and the critic the same markdown brief: verified facts with their sources, and h
   - Not chosen: re-seeding without a record by searching `topics/` for a matching `brief.key`
     (implicit, and two folders could match).
 
+- **P1-20 amendment (2026-12-16): the seed record's odd shapes.**
+  - `seed` is read by the shared rule `pipeline._read_record`. It opens O_NONBLOCK|O_NOCTTY, and
+    `fstat` on the descriptor decides the type (`utils.read_regular_text`), so nothing blocks.
+  - A folder, a link to a folder, a FIFO or device, a link to nothing or a loop, or non-UTF-8 text gives
+    one `not seeding from the folder recorded in …: it <what it is>` line. The run goes on unseeded, and
+    the writer replaces the record.
+  - One trailing newline (LF, or CRLF read as LF) is stripped from the path, nothing else. A path may end
+    in spaces. `_record_seed` compares what the reader sees, so a hand-edited `path\n` is not rewritten.
+  - A link at `seed` is always replaced by a regular file, and its target is never touched.
+  - A real folder at `seed` is `RecordInTheWay`, raised by `_record_seed` or by `_stamp_brief`'s
+    delete: exit 1, one line, nothing bought. `ai_video`, `style`, `brief.key` and the report may
+    already be written. A rerun refuses again until the folder is deleted.
+  - The deleter still quietly unlinks a FIFO or a link.
+  - `brief.key` has the same odd shapes: BACKLOG P1-23.
+
 **D24 — One lock file of exact versions, made with `pip freeze` on Linux / Python 3.11; `make
 check` also checks the installed versions (P1-11; 2026-10-14).**
 - `requirements.lock` pins all 68 packages of the environment the tests pass in, dev tools
@@ -549,6 +564,16 @@ scripts calm. So only the look changes.
     purpose.
   - A style-dependent writer: it would make the script differ per style and break the reviewed
     seed.
+
+- **P1-20 amendment (2026-12-16): the style record's odd shapes.**
+  - `_recorded_style` reads through `_read_record`. A folder, a FIFO, a link to nothing or a loop, or
+    non-UTF-8 text is exit 2 with one line naming the file, before anything is made. Before this, a
+    folder gave a traceback, a FIFO hung, and a link to nothing was silently "no record".
+  - A link to a folder is named as one: "delete the link, not the folder".
+  - `_record_style` replaces any link, even one whose target says the run's style, so a later change of
+    the target can't switch this build. It never touches the target.
+  - `_record_style` refuses a real folder or FIFO with `RecordInTheWay`.
+  - A bad style record is still reported before a bad `ai_video` record.
 
 **D26 — Ledger entries name their film and run; each run writes `run_report.md` (P2-3;
 2026-10-14).** The first live run is where model names, response shapes and prices meet reality,
@@ -830,6 +855,14 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
   build); `lockf`; a sweep of stale markers by the next run; inferring "finished" from manifest.json
   or the thumbnail stage (they passed during a rerun and during the thumbnail stage).
 
+- **P1-20 amendment (2026-12-16).** `scripts/make_pilot.py`'s `read_text_file` is `utils.read_regular_text`:
+  - a non-blocking open, with the type decided on the descriptor;
+  - None for any non-regular file (a FIFO, a device, a folder), and for a regular file swapped for a FIFO
+    after a check, so `copy` never hangs;
+  - its callers' one-line refusals are unchanged.
+
+  It never uses `pipeline._read_record`: this tool's main catches only `Refusal`.
+
 **D35 — The build records whether Veo is allowed (P3-9; 2026-12-16).**
 - **What.** `build/<slug>/ai_video` holds `on` or `off` and a newline. Each run and each estimate
   decides: `--ai-video` / `--no-ai-video` (mutually exclusive) > the record > on (the default, unchanged).
@@ -862,10 +895,29 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
 - **Known limits.** A record that could not be written is lost: a later run with no flag is on by
   default (the failed run's message names the flag to retype). A run reads the record once, at start,
   so a concurrent run of the same build that records off does not stop an earlier run that started on.
-  A dangling symlink in the record's place counts as no record, as for `style` (BACKLOG P1-20).
+  A link is replaced by a regular file whenever a choice is written (`off`, or `--ai-video`). A
+  default-on run and `--estimate` write nothing, so until the first such write a hand-made link is read
+  through and its target decides (P1-20).
 - **Not chosen:** recording a default-on run (it would freeze today's default into every build);
   refusing a no-flag run on a build with no record (it would break the default for builds made before
   P3-9); carrying the record in `copy` (the printed flag is explicit); recording key availability.
+
+- **P1-20 amendment (2026-12-16): the ai_video record's odd shapes.**
+  - The same reading rule applies. A link to nothing, a loop, a link to a folder, a FIFO or non-UTF-8
+    text is exit 2 with one line, also under `--estimate`. A link to nothing used to count as no record,
+    so the default (on) applied and Veo could be bought.
+  - The refusal, and the message for a value that is not `on`/`off`, say what deleting does: "delete
+    it, then write `off` (or `on`) into a new file at <path>: a build with no record is on by default
+    and may buy Veo clips". They never say to write into the odd file: on a FIFO that blocks, and
+    through a link it writes outside the build. "No record = on by default" is unchanged, and pinned.
+  - `_record_veo` always replaces a link when it writes a choice, so a later change of the link's target
+    can't change this build's choice (review C1). The `RecordNotSaved` message still names what a
+    readable link says.
+  - `RecordInTheWay` (a real folder or FIFO at the name: exit 1, nothing bought) is a ValueError and
+    never an OSError, because `_record_veo` turns its own OSError into `RecordNotSaved` ("NOT saved"),
+    which would be false here.
+  - The run report's Ctrl-C step names the abandoned-Veo-job clause only when Veo was allowed in that
+    run.
 
 **D36 — The run report shows the levelling, the still attempts, the QA margins and the estimate (P3-8;
 2026-12-16).**

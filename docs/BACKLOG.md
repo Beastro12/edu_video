@@ -362,7 +362,7 @@ Order set by docs/PLAN.md (2026-09-27): the run report first (the first live run
 it); batch mode waits for one verified live film.
 
 
-- [ ] P1-20 — The build records' odd shapes: `seed`, `style`, `ai_video` (P1-14/P3-4 fix-round review,
+- [x] P1-20 — The build records' odd shapes: `seed`, `style`, `ai_video` (P1-14/P3-4 fix-round review,
   2026-12-15; P3-9 review S1, S4, 2026-12-16). Numbered P1-19 by mistake in 112ed97; P1-19 is the probe kit.
   W1: a `build/<slug>/seed` that is a directory crashes `_record_seed` (`os.replace`) and
   `_stamp_brief`'s unlink with a traceback (the read path prints one line). Nothing paid is lost.
