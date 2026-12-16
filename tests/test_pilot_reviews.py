@@ -338,8 +338,9 @@ def film_buys_only_the_rest(world, pilot_paid):
         assert not set(film[kind]) & set(pilot_paid[kind]), f"the film bought again what the pilot bought ({kind})"
 
 
-def running_marker(pilot_dir: Path) -> dict:
-    return load_json(pilot_dir / "running")
+def running_markers(pilot_dir: Path) -> list[Path]:
+    """The run markers in build/<pilot>/running/ (one per run in progress)."""
+    return sorted((pilot_dir / config.RUNNING_DIR).glob("*.json"))
 
 
 @WORKERS
@@ -357,15 +358,17 @@ def test_A1_copy_during_the_pilots_narration_stage_is_refused_and_then_the_film_
     # the run has said it is running
     assert (pilot_dir / "style").read_text() == "flat"
     assert not (pilot_dir / "visuals").exists() and not (pilot_dir / "manifest.json").exists()
-    assert running_marker(pilot_dir)["pid"] == os.getpid()
+    [marker] = running_markers(pilot_dir)
+    assert load_json(marker)["pid"] == os.getpid()
 
     assert copy() == 2
-    assert f"the pilot is running (pid {os.getpid()}); let it finish, then copy" in capsys.readouterr().err
+    assert "the pilot is running" in (err := capsys.readouterr().err) and "let it finish, then copy" in err
+    assert marker.name in err
     assert not film.exists(), "nothing written: not the style record, not the two paid lines"
 
     stop.go.set()
     running.join()
-    assert not (pilot_dir / "running").exists(), "the run took its marker away when it ended"
+    assert running_markers(pilot_dir) == [], "the run took its marker away when it ended"
     assert copy() == 0
     pilot_paid = world.paid()
     assert len(pilot_paid["tts"]) == 3
@@ -384,10 +387,10 @@ def test_A1_copy_during_the_pilots_picture_stage_is_refused_too(world, monkeypat
     wait_for(lambda: len(list((pilot_dir / "visuals").glob("review_*.json"))) >= 1, "scene 1's picture decided")
     # preconditions: audio and a decided picture on disk, a picture still being made, and no manifest
     assert len(list((pilot_dir / "audio").glob("*.mp3"))) == 3 and (pilot_dir / "visuals").is_dir()
-    assert not (pilot_dir / "manifest.json").exists() and (pilot_dir / "running").exists()
+    assert not (pilot_dir / "manifest.json").exists() and len(running_markers(pilot_dir)) == 1
 
     assert copy() == 2
-    assert "the pilot is running (pid" in capsys.readouterr().err
+    assert "the pilot is running" in capsys.readouterr().err
     assert not film.exists()
     stop.go.set()
     running.join()
@@ -433,11 +436,11 @@ def test_A5_a_log_that_finishes_after_its_folder_was_listed_is_carried_with_its_
     state = {}
 
     def after_the_gate(entries):
-        assert not (pilot_dir / "running").exists(), "the gate listed visuals/ with no run marked"
+        assert running_markers(pilot_dir) == [], "the gate listed visuals/ with no run marked"
         state["running"] = world.start(*world.pilot_argv(out))  # the owner starts the pilot just now
         review.wait_reached()
         # preconditions: visuals/ and the finished report are on disk, the run is marked, scene 1 has no log
-        assert visuals.is_dir() and (pilot_dir / "run_report.md").exists() and (pilot_dir / "running").exists()
+        assert visuals.is_dir() and (pilot_dir / "run_report.md").exists() and len(running_markers(pilot_dir)) == 1
         assert not log.exists() and log.name not in names(entries)
         review.go.set()  # the rejection is saved as an unfinished log; the pilot then asks for attempt 2
         second_attempt.wait_reached()
@@ -496,7 +499,7 @@ def test_A5_a_log_that_appears_after_its_folder_was_listed_is_not_carried_and_th
     def after_the_gate(entries):
         state["running"] = world.start(*world.pilot_argv(out))
         review.wait_reached()
-        assert visuals.is_dir() and not log.exists() and (pilot_dir / "running").exists()
+        assert visuals.is_dir() and not log.exists() and len(running_markers(pilot_dir)) == 1
 
     def after_the_walk_listed(entries):
         assert log.name not in names(entries)

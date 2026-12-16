@@ -851,6 +851,9 @@ def main():
                        estimate_cost(args.minutes, work, allow_veo, args.skip_critic, worst_case=True,
                                      retry_failed=args.retry_failed, brief=brief, seed=seed), config.STYLE)
         return
+    problem = run_report.running_folder_problem(work)  # P3-7: a usage error now, not a traceback inside the run
+    if problem:
+        ap.error(problem)
     work.mkdir(parents=True, exist_ok=True)
     # P2-3: build/<slug>/run_report.md is written however this block ends
     with run_report.recording(work, args.topic, args.brief, brief, allow_veo) as run:

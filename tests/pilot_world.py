@@ -6,10 +6,14 @@ pilot sends is the one the SDK would send, under a socket guard, D30); narration
 Manim's Claude call are stand-ins, as in test_style. Each run() is a new process: it starts from the
 default style, and `hold` lets a test stop a run inside a provider call while it does something else."""
 import base64
+import fcntl
 import functools
 import json
 import os
+import select
+import signal
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -83,7 +87,7 @@ class Running:
 
     def __init__(self):
         self.error = None
-        self.thread = threading.Thread(target=self._main, daemon=True)
+        self.thread = threading.Thread(target=self._main, daemon=True, name="pilot-world-run")
         self.thread.start()
 
     def _main(self):
@@ -107,6 +111,7 @@ class World:
         self.hooks = {}  # kind -> fn(item) called before the request is answered (may block)
         self.reject_first = set()  # review once rejects the first picture of a scene whose concept is here
         self.requests = []  # every request that reached the mock transport
+        self.runs = []  # every run started with start(): the fixture's teardown lets each go and waits for it
         self.sockets = []
         self.png = (media / "still.png").read_bytes()
         self.mp3 = (media / "n_short.mp3").read_bytes()
@@ -208,7 +213,17 @@ class World:
         """A run in a second thread: `run`'s setup is done here, in the test's own thread."""
         self.mp.setattr(config, "STYLE", "calm")
         self.mp.setattr(sys, "argv", ["pipeline.py", *argv])
-        return Running()
+        self.runs.append(Running())
+        return self.runs[-1]
+
+    def release_all(self):
+        """The fixture's finalizer (S6): let every paused provider call go and wait for every run started with
+        start(), so a test that fails while a run is paused leaves no thread running into the next test."""
+        for hook in self.hooks.values():
+            if isinstance(hook, Pause):
+                hook.go.set()
+        for running in self.runs:
+            running.thread.join(30)
 
     def pilot_argv(self, out: Path, topic="pilot demo", *flags):
         return (topic, "--brief", str(out / "brief.md"), "--style", "flat", "--no-ai-video", *flags)
@@ -226,7 +241,11 @@ class World:
 @pytest.fixture(name="world")
 def world_fixture(monkeypatch, tmp_path, media, small, real_google):
     monkeypatch.setattr(make_pilot, "TOPICS", tmp_path / "topics")
-    return World(monkeypatch, tmp_path, media)
+    world = World(monkeypatch, tmp_path, media)
+    try:
+        yield world
+    finally:
+        world.release_all()
 
 
 def tree(root: Path) -> dict[str, bytes | None]:
@@ -257,6 +276,7 @@ class FakePilot:
     def __init__(self, monkeypatch, work: Path, style="flat", scenes=None):
         from agents import image_agent, manim_agent
         self.work, self.style = work, style
+        self.held: dict[str, int] = {}  # marker name -> the descriptor of this test that holds its lock
         self.scenes = scenes or scenes_of()
         monkeypatch.setattr(config, "STYLE", style)  # the names of pictures and logs hold the style
         (work / "audio").mkdir(parents=True)
@@ -304,15 +324,34 @@ class FakePilot:
             f"# Run report: pilot demo\n\n- **Film:** The demo film\n- **Outcome:** {outcome}\n- **Style:** {self.style}\n"
             "\n## Costs\n\n- **Outcome:** not this one\n", encoding="utf-8")
 
-    def mark_running(self, pid=None, text=None):
-        """The marker a run in progress leaves; by default of a process that is alive (this one)."""
-        (self.work / config.RUNNING_FILE).write_text(
-            text if text is not None else json.dumps({"pid": os.getpid() if pid is None else pid,
-                                                      "started": "2026-11-21T10:00:00+00:00", "run": "abc"}))
+    def marker(self, name="run-a", locked=True, text=None, age_ns=None) -> Path:
+        """A run marker in running/, as mark_running leaves one. `locked` holds its flock from this test (a
+        run in progress); unlocked is a run that was stopped. `age_ns` sets its mtime relative to run_report.md
+        (negative: older than the report). Its content is whatever `text` says: nothing reads it to decide."""
+        folder = self.work / config.RUNNING_DIR
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{name}.json"
+        path.write_text(text if text is not None else json.dumps(
+            {"pid": os.getpid(), "started": "2026-11-21T10:00:00+00:00", "run": name}))
+        if age_ns is not None:
+            base = (self.work / "run_report.md").stat().st_mtime_ns
+            os.utime(path, ns=(base + age_ns, base + age_ns))
+        if locked:
+            self.held[name] = fd = os.open(path, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return path
 
-    def touch_script(self):
-        """script.json edited after the last run's report."""
-        newer = (self.work / "run_report.md").stat().st_mtime_ns + 5_000_000
+    def release(self, name="run-a"):
+        """The run that held this marker ends (or is killed): its lock goes, the file stays."""
+        os.close(self.held.pop(name))
+
+    def release_all(self):
+        for name in list(self.held):
+            self.release(name)
+
+    def touch_script(self, by_ns=5_000_000):
+        """script.json edited after the last run's report (or, with a negative `by_ns`, before it)."""
+        newer = (self.work / "run_report.md").stat().st_mtime_ns + by_ns
         os.utime(self.work / "script.json", ns=(newer, newer))
 
     def write_log(self, scene_id, **changes):
@@ -333,6 +372,22 @@ class FakePilot:
                 if p.is_file() and not p.is_symlink() and "manim_media" not in p.parts}
 
 
+@pytest.fixture(name="holders")
+def holders_fixture():
+    """Make MarkerProcess objects; every one is killed at the end of the test."""
+    made = []
+
+    def make(*args, **kwargs):
+        made.append(MarkerProcess(*args, **kwargs))
+        return made[-1]
+
+    try:
+        yield make
+    finally:
+        for holder in made:
+            holder.close()
+
+
 @pytest.fixture(name="pilot")
 def pilot_fixture(monkeypatch, tmp_path):
     """A finished hand-made pilot in tmp_path/build/pilot-demo and the film's (absent) folder."""
@@ -343,12 +398,60 @@ def pilot_fixture(monkeypatch, tmp_path):
     fake.src = make_source(tmp_path)  # topics/demo, whose brief the pilot kept: copy finds it by content
     (fake.work / "brief.md").write_text(BRIEF)
     (fake.work / "brief.key").write_text(brief_key(BRIEF))
-    return fake
+    try:
+        yield fake
+    finally:
+        fake.release_all()
 
 
-def dead_pid() -> int:
-    """The pid of a process that has ended (and not yet been reused, within the test)."""
-    import subprocess
-    child = subprocess.Popen(["true"])
-    child.wait()
-    return child.pid
+# --- a real process that holds a run marker -----------------------------------------------------------------
+
+HOLDER = Path(__file__).with_name("marker_holder.py")
+
+
+class MarkerProcess:
+    """A second process that writes a run marker with run_report.mark_running and waits, holding its lock;
+    with `child`, it also starts a real child (`sleep`, close_fds=False) that outlives it. Everything it
+    started is killed when the test ends, so nothing can be left running; every wait has a timeout."""
+
+    def __init__(self, work: Path, run_id="held-run", child=False):
+        self.proc = subprocess.Popen([sys.executable, str(HOLDER), str(work), run_id, *(["--child"] if child else [])],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.child_pid = None
+        try:
+            ready = self._line(60).split()
+            assert ready and ready[0] == "ready", f"the holder did not start: {ready}"
+            self.child_pid = int(ready[1]) or None
+        except BaseException:
+            self.close()
+            raise
+
+    def _line(self, seconds) -> str:
+        assert select.select([self.proc.stdout], [], [], seconds)[0], "the holder said nothing in time"
+        return self.proc.stdout.readline()
+
+    def kill(self, sig=signal.SIGKILL):
+        """The run is stopped without a word (kill -9 by default); returns once the process is gone."""
+        os.kill(self.proc.pid, sig)
+        self.proc.wait(30)
+
+    def alive(self, pid) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def close(self):
+        for pid in (self.proc.pid, self.child_pid):
+            if pid:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        try:
+            self.proc.wait(30)
+        finally:
+            for f in (self.proc.stdin, self.proc.stdout):
+                f.close()
+

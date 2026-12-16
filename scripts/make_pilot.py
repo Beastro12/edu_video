@@ -15,6 +15,7 @@ name is taken. It refuses a pilot that has not finished, because the review logs
 decided, and a log copied without its picture, or before it was done, would stop the film from
 making that picture. Nothing is written on a refusal. No paid call is made by either command."""
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -36,7 +37,6 @@ from utils import brief_key, kept_brief, load_json, slugify  # noqa: E402
 TOPICS = ROOT / "topics"  # the reviewed scripts; module-level so a test can point it elsewhere
 PARTIAL = ".partial-"     # the name of a file being made (utils.atomic_output uses it too)
 LOG_KINDS = ("still", "ai_video")  # the scenes whose pictures have a review log
-SEED_RECORD = "seed"      # P3-4: build/<slug>/seed holds the seed folder a build was seeded from (absolute path)
 
 
 class Refusal(Exception):
@@ -323,25 +323,106 @@ def review_problem(data: bytes, visuals: Path) -> str | None:
     return None
 
 
-def pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # it exists; it is another user's
-    except OSError:
-        return False
-    return True
+@dataclass
+class Marker:
+    """One file of build/<pilot>/running/: a run's marker, and what the kernel says about it. Its content
+    (pid, start) is never read: only whether some process still holds its lock decides."""
+    name: str
+    mtime_ns: int
+    state: str  # "going" (a process holds it), "stale" (nobody does: the run was stopped), "unknown" (the disk cannot lock)
 
 
-def pilot_state(pilot: Path) -> tuple[bool, int | None]:
-    """(is a run marked in progress, when run_report.md was last written): what a run of the pilot changes."""
+def not_plain_marker(path: Path) -> Refusal:
+    return Refusal(f"{path} is not a plain file (a folder, link, pipe or socket is in a run marker's place); "
+                   "remove it, then copy again")
+
+
+def read_markers(pilot: Path) -> list[Marker]:
+    """The run markers of the pilot, each asked of the kernel, not of its content: a lock taken with
+    LOCK_NB says a run holds it (BlockingIOError); a lock we get means the run that wrote it is gone, and is
+    let go at once. Only plain `*.json` files count (a .partial- file is a marker still being made). Each is
+    lstat-ed first (a folder, link, pipe or socket is refused by name) and opened with O_NOFOLLOW|O_NONBLOCK, so
+    nothing here can block or follow a link. A marker that vanishes meanwhile was a run that ended. Reads
+    never write and never delete."""
+    folder = pilot / config.RUNNING_DIR
     try:
-        written = os.stat(pilot / run_report.FILE).st_mtime_ns
+        mode = os.lstat(folder).st_mode
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Refusal(f"{folder} cannot be read ({type(e).__name__}); fix it, then copy again") from None
+    if not stat.S_ISDIR(mode):
+        raise Refusal(f"{folder} is not a folder; remove it, then copy again")
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Refusal(f"{folder} cannot be read ({type(e).__name__}); fix its permissions, then copy again") from None
+    found = []
+    for name in names:
+        path = folder / name
+        if not name.endswith(".json") or PARTIAL in name:
+            continue
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            continue  # the run ended between the listing and now
+        except OSError as e:
+            raise Refusal(f"{path} cannot be read ({type(e).__name__}); fix it, then copy again") from None
+        if not stat.S_ISREG(mode):
+            raise not_plain_marker(path)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            raise Refusal(f"{path} cannot be opened ({type(e).__name__}); fix it, then copy again") from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise not_plain_marker(path)
+            try:
+                # shared, not exclusive: two copies looking at one stale marker must not take each other for a run
+                # (and a read-only descriptor can take it everywhere); the run holds its lock exclusively
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                found.append(Marker(name, info.st_mtime_ns, "going"))
+            except OSError:
+                found.append(Marker(name, info.st_mtime_ns, "unknown"))
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                found.append(Marker(name, info.st_mtime_ns, "stale"))
+        finally:
+            os.close(fd)
+    return found
+
+
+def report_mtime(pilot: Path) -> int | None:
+    try:
+        return os.stat(pilot / run_report.FILE).st_mtime_ns
     except OSError:
-        written = None
-    return os.path.lexists(pilot / config.RUNNING_FILE), written
+        return None
+
+
+def superseded(markers: list[Marker], pilot: Path) -> list[Marker]:
+    """The markers of runs that were stopped, when a later run has finished since: run_report.md says
+    finished and was written after the marker was. No marker may be going (the caller refuses first). Nothing
+    deletes them: they are the evidence that a run was stopped, and the pilot tool does not tidy the build."""
+    written = report_mtime(pilot)
+    if written is None or run_report.last_outcome(pilot) not in run_report.FINISHED:
+        return []
+    return [m for m in markers if m.state != "going" and written > m.mtime_ns]
+
+
+def pilot_state(pilot: Path) -> tuple[frozenset[str], int | None]:
+    """(the names of the run markers, when run_report.md was last written): what a run of the pilot changes.
+    Taken before the gate and again after the walk; a difference means a run started or ended meanwhile."""
+    try:
+        names = frozenset(n for n in os.listdir(pilot / config.RUNNING_DIR) if n.endswith(".json"))
+    except OSError:
+        names = frozenset()
+    return names, report_mtime(pilot)
 
 
 def rerun_clause(pilot_arg: str, pilot: Path, style: str) -> str:
@@ -351,28 +432,31 @@ def rerun_clause(pilot_arg: str, pilot: Path, style: str) -> str:
     must be the one `make` printed, which seeds from the pilot's seed folder."""
     if is_plain(pilot / "script.json") and kept_brief(pilot) is not None:
         return f"python pipeline.py {q(pilot_arg)} --style {style} --no-ai-video"
-    recorded = read_text_file(pilot / SEED_RECORD)
+    recorded = read_text_file(pilot / config.SEED_FILE)
     seed = recorded.strip() if recorded and recorded.strip() else "<pilot seed folder>"
     return (f"the pilot command that `make` printed (with --brief {seed}/{config.BRIEF_FILE}): python pipeline.py "
             f"{q(pilot_arg)} --brief {q(seed + '/' + config.BRIEF_FILE)} --style {style} --no-ai-video")
 
 
-def finished_problem(pilot: Path, pilot_arg: str, style: str, scenes, mine: set[str] | None) -> str | None:
+def finished_problem(pilot: Path, pilot_arg: str, style: str, scenes, mine: set[str] | None,
+                     markers: list[Marker]) -> str | None:
     """Why the pilot is not finished (the message to refuse with), or None. The pipeline says it, nothing
-    is inferred from files a run happens to leave: a run in progress has its `running` marker (run_report),
-    a run that ended has written run_report.md with its outcome, and a script edited since is newer than
-    that report. Then no review log the current script reads may be unfinished or unreadable."""
+    is inferred from files a run happens to leave: a run in progress holds the lock of its marker in
+    running/ (run_report.mark_running), a run that ended has written run_report.md with its outcome, and a
+    script edited since is newer than that report. Then no review log the current script reads may be
+    unfinished or unreadable."""
     rerun = rerun_clause(pilot_arg, pilot, style)
-    marker = pilot / config.RUNNING_FILE
-    if os.path.lexists(marker):
-        info = read_json(marker)
-        pid = info.get("pid") if isinstance(info, dict) else None
-        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid_alive(pid):
-            return (f"the pilot is running (pid {pid}); let it finish, then copy "
-                    f"(if no such run is going, delete {marker})")
-        gone = f"its process {pid} is gone" if isinstance(pid, int) else f"{marker.name} is unreadable"
-        return (f"the pilot's last run did not finish ({gone}; it was stopped before it could say so); "
-                f"rerun it: {rerun}")
+    going = [m.name for m in markers if m.state == "going"]
+    if going:  # any run going wins over a stopped one
+        return (f"the pilot is running (run marker {', '.join(going)} is held); let it finish, then copy")
+    left = [m for m in markers if m not in superseded(markers, pilot)]
+    cannot = [m.name for m in left if m.state == "unknown"]
+    if cannot:
+        return (f"this disk cannot lock files, so copy can't tell whether {', '.join(cannot)}'s run is going; "
+                f"if none is, delete {pilot / config.RUNNING_DIR / cannot[0]}")
+    if left:
+        return (f"the pilot's last run did not finish ({pilot / config.RUNNING_DIR / left[0].name} was left by a run that "
+                f"was stopped before it could say so); rerun it: {rerun}")
     outcome = run_report.last_outcome(pilot)
     if outcome is None:
         return f"the pilot's last run did not finish (there is no readable {run_report.FILE}); rerun it: {rerun}"
@@ -582,12 +666,16 @@ def copy(pilot_arg: str, film_arg: str, src_arg: str | None) -> int:
         if inside(folder, TOPICS):
             raise Refusal(f"{folder} is inside topics/ (or a link into it); a build's files never go there")
 
+    state = pilot_state(pilot)  # before the gate: a run that starts or ends from here on is seen after the walk
     script = read_json(pilot / "script.json")
     scenes = script.get("scenes") if isinstance(script, dict) else None
     mine = current_logs(pilot / "visuals", scenes, style)
-    problem = finished_problem(pilot, pilot_arg, style, scenes, mine)
+    markers = read_markers(pilot)
+    problem = finished_problem(pilot, pilot_arg, style, scenes, mine, markers)
     if problem:
         raise Refusal(problem)
+    for m in superseded(markers, pilot):
+        print(f"note: {pilot / config.RUNNING_DIR / m.name} is superseded (a later run finished); safe to delete")
     source = find_source(src_arg, pilot)
     made_with = kept_brief(pilot)
     if src_arg and made_with is not None and read_text_file(source / config.BRIEF_FILE) != made_with:
@@ -611,7 +699,6 @@ def copy(pilot_arg: str, film_arg: str, src_arg: str | None) -> int:
         print(f"• style: {film_style} already says {style}")
 
     result = Walk(rerun=rerun_clause(pilot_arg, pilot, style))
-    state = pilot_state(pilot)
     walk(pilot, film, mine, result)
     for shown in result.copied:
         print(f"  copied  {shown}")
@@ -626,7 +713,7 @@ def copy(pilot_arg: str, film_arg: str, src_arg: str | None) -> int:
     if veo:
         print("VEO_NOTE: the pilot has Veo clips (ai_*.mp4 / scenes of kind ai). The film command below carries "
               "--no-ai-video, so it will not use them; they stay in the pilot's build and cost nothing more.")
-    if pilot_state(pilot) != state or state[0]:
+    if pilot_state(pilot) != state:
         print("NOT COMPLETE: the pilot ran while its files were being copied (a run was started, or finished). What "
               "was carried is whole, but what that run makes may not be in the film.\n"
               "  to fix: let the pilot finish, then run the same copy command again; it only adds what is missing.",
