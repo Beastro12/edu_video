@@ -223,7 +223,7 @@ def test_a_malformed_record_is_a_usage_error_naming_the_file_and_nothing_is_writ
 
     assert stop.value.code == 2
     err = capsys.readouterr().err
-    assert str(path) in err and "fix or delete the file" in err
+    assert str(path) in err and "delete it, then write `off` (or `on`)" in err and "on by default" in err
     assert film.files() == before and film.veos == [] and film.images == []
     assert not list((film.work / "running").glob("*")) if (film.work / "running").exists() else True
 
@@ -235,7 +235,7 @@ def test_a_record_that_is_a_folder_is_a_usage_error_too_not_a_traceback(film, ca
     with pytest.raises(SystemExit) as stop:
         film.run(*(["--estimate"] if estimate else []))
 
-    assert stop.value.code == 2 and "fix or delete the file" in capsys.readouterr().err
+    assert stop.value.code == 2 and "delete it, then write `off` (or `on`)" in capsys.readouterr().err
     assert film.veos == []
 
 

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -118,6 +119,28 @@ def kept_brief(work: Path) -> str | None:
         return None
     text = path.read_text(encoding="utf-8-sig")
     return text if stamp.read_text(encoding="utf-8").strip() == brief_key(text) else None
+
+
+class NotARegularFile(OSError):
+    """`read_regular_text` found a folder, a FIFO or a device at the path (P1-20)."""
+
+
+def read_regular_text(path: str | Path) -> str:
+    """A regular file's UTF-8 text, read with universal newlines (as `read_text` does), never blocking on a FIFO.
+    The file is opened O_NONBLOCK (a FIFO with no writer opens at once; a regular file is unaffected) and its type
+    is decided on the DESCRIPTOR with fstat, so a regular file swapped for a FIFO between an earlier `stat` and
+    this open (another process) can't hang the caller. NotARegularFile (an OSError) for anything else;
+    FileNotFoundError and the rest of OSError, and UnicodeDecodeError, as `read_text` raises them."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NotARegularFile(f"{path} is not a regular file")
+        f = os.fdopen(fd, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:  # owns the descriptor now
+        return f.read()
 
 
 def file_hash(path: str | Path) -> str:

@@ -32,7 +32,7 @@ import config  # noqa: E402
 import pipeline  # noqa: E402
 import run_report  # noqa: E402
 from agents import image_agent  # noqa: E402
-from utils import brief_key, kept_brief, load_json, slugify  # noqa: E402
+from utils import brief_key, kept_brief, load_json, read_regular_text, slugify  # noqa: E402
 
 TOPICS = ROOT / "topics"  # the reviewed scripts; module-level so a test can point it elsewhere
 PARTIAL = ".partial-"     # the name of a file being made (utils.atomic_output uses it too)
@@ -145,10 +145,13 @@ def hard_link_problem(folder: Path) -> str | None:
 
 
 def read_text_file(path: Path) -> str | None:
-    """A UTF-8 file's text, or None if it is missing, a folder, a broken link or not UTF-8."""
+    """A UTF-8 file's text, or None if it is missing, a folder, a pipe, a device, a broken link or not UTF-8.
+    utils.read_regular_text opens it without blocking and decides the type on the descriptor, so a FIFO cannot
+    hang the tool, not even one swapped in after a check (P1-20 E8, S1). Never pipeline._read_record here: this
+    tool's main catches only Refusal, and its callers refuse on None."""
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return read_regular_text(path)
+    except (OSError, UnicodeDecodeError):  # NotARegularFile is an OSError
         return None
 
 

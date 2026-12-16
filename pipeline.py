@@ -5,8 +5,10 @@
     python pipeline.py "A paper from last month" --brief brief.md           # verified facts for new research
 """
 import argparse
+import os
 import shutil
 import signal
+import stat
 import sys
 import threading
 import time
@@ -24,6 +26,7 @@ from agents import ai_video, critic, image_agent, manim_agent, music, script_age
 from assembly import add_music, build_scene_clip, crossfade_concat, scene_tail
 from failures import FailedEarlier, Failures
 from utils import (
+    NotARegularFile,
     atomic_output,
     brief_key,
     content_key,
@@ -31,6 +34,7 @@ from utils import (
     kept_brief,
     load_json,
     log,
+    read_regular_text,
     save_json,
     slugify,
     video_duration,
@@ -55,6 +59,95 @@ def _chapter_sources(work: Path) -> str | None:
 def _write_text(path: Path, text: str) -> None:
     with atomic_output(path) as tmp:
         tmp.write_text(text, encoding="utf-8")
+
+
+class RecordInTheWay(ValueError):
+    """A folder (or a FIFO, a device) sits where a build record is to be written or deleted (P1-20). A
+    ValueError so a caller that wants a message gets one, but NEVER an OSError: `_record_veo` turns its
+    OSError into RecordNotSaved, "the choice was not saved", which would be the wrong thing to say here."""
+
+
+def _record_shape(path: Path) -> tuple[str, str]:
+    """(shape, what it is) of what is at a build record's path, without opening it, so a FIFO cannot block
+    (P1-20). shape is "absent", "file" (a regular file, or a link that leads to one), "folder" (a folder, or a link
+    to one), "other" (a FIFO, a device, a socket) or "broken" (a link to nothing, a loop, or a path that cannot be
+    examined). `lexists` first: it is True for a dangling link, which `exists` calls absent. Then `stat`, which
+    follows links, and never `lstat` (that would call a link to a valid file a link).
+    This is for the message and the writers; the reader decides on the descriptor (utils.read_regular_text)."""
+    if not os.path.lexists(path):
+        return "absent", "is not there"
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as e:
+        if not os.path.lexists(path):  # gone since the check above
+            return "absent", "is not there"
+        if path.is_symlink():
+            return "broken", "is a link to nothing (it is broken or loops)"
+        return "broken", f"cannot be examined ({type(e).__name__})"
+    if stat.S_ISREG(mode):
+        return "file", "is a file"
+    if stat.S_ISDIR(mode):
+        if path.is_symlink():  # S2: `rm -r` on the advice for a folder would empty the target
+            return "folder", f"is a link to a folder ({os.readlink(path)})"
+        return "folder", "is a folder, not a file"
+    return "other", "is not a file (a pipe or a device)"
+
+
+VEO_ON_BY_DEFAULT = "a build with no record is on by default and may buy Veo clips"
+
+
+class BadRecord(ValueError):
+    """A build record that can't be read, in one line. `.what` is the part after the path ("is a folder, not a
+    file"), for a caller (the seed reader) that words it its own way."""
+
+    def __init__(self, path: Path, what: str, way_out: str):
+        super().__init__(f"{path} {what}; {way_out}")
+        self.what = what
+
+
+def _way_out(path: Path, what: str, veo: bool = False) -> str:
+    """What the person can do about an unreadable record. The ai_video record's way out says what deleting does:
+    no record means Veo is on by default (D35), so the refusal must not read as 'delete it and carry on' (P1-20 A).
+    It never says to write into the odd file: on a FIFO that blocks, on a link it writes somewhere else (E3)."""
+    link_to_folder = what.startswith("is a link to a folder")
+    delete = "delete the link, not the folder" if link_to_folder else "delete it"
+    if veo:
+        return f"{delete}, then write `off` (or `on`) into a new file at {path}: {VEO_ON_BY_DEFAULT}"
+    return delete if link_to_folder else "fix or delete the file"
+
+
+def _read_record(path: Path, veo: bool = False) -> str | None:
+    """The one reading rule for the build's records (seed, style, ai_video; P1-20). The file's UTF-8 text, or
+    None when nothing is at the path. Anything else that is not readable text raises BadRecord (a ValueError),
+    one line naming the file: a folder, a FIFO, a link to nothing or a loop, a link to a folder, text that is not
+    UTF-8. `veo`: the way out is the ai_video one (see `_way_out`). The text is read with universal newlines, as
+    `read_text` does, so a hand-edited "\r\n" arrives as "\n"."""
+    shape, what = _record_shape(path)
+    if shape == "absent":
+        return None
+    if shape != "file":
+        raise BadRecord(path, what, _way_out(path, what, veo))
+    try:
+        return read_regular_text(path)  # non-blocking, and the type is decided on the descriptor (S1)
+    except FileNotFoundError:  # deleted since the check: no record
+        return None
+    except NotARegularFile:  # swapped for a FIFO or a folder since the check
+        raise BadRecord(path, "is not a file (a pipe or a device)", _way_out(path, "", veo)) from None
+    except (OSError, UnicodeDecodeError) as e:
+        what = f"cannot be read ({type(e).__name__})"
+        raise BadRecord(path, what, _way_out(path, what, veo)) from None
+
+
+def _refuse_in_the_way(path: Path) -> str:
+    """Before a record is written or deleted: RecordInTheWay, in one line, if a folder (or a FIFO, ...) is at
+    its path. os.replace onto a folder would raise IsADirectoryError, a traceback. A link of any kind is not in
+    the way: the write replaces the link itself, never what it points at (P3-9 adv_3). Returns the shape: "absent", "file", or "broken" (a link the reader refuses)."""
+    shape, what = _record_shape(path)
+    if shape in ("folder", "other"):
+        if not path.is_symlink():
+            raise RecordInTheWay(f"{path} {what}; delete it, then rerun")
+        return "broken"  # a link to a folder: replaced like any link the reader would refuse
+    return shape
 
 
 def _script_started(work: Path) -> bool:
@@ -93,7 +186,10 @@ def _stamp_brief(work: Path, brief: str | None) -> None:
         # The seed record (P3-4) belongs to the brief it was recorded under: a first or changed stamp ends it,
         # first, so a crash between the two leaves no record rather than one for another brief. Free: D9 is
         # untouched (nothing paid is keyed by it).
-        (work / config.SEED_FILE).unlink(missing_ok=True)
+        seed_record = work / config.SEED_FILE
+        if seed_record.is_dir() and not seed_record.is_symlink():  # P1-20 E4: only a folder is refused; a pipe or link is unlinked
+            raise RecordInTheWay(f"{seed_record} is a folder, not a file; delete it, then rerun")
+        seed_record.unlink(missing_ok=True)
         # before any generation, so a crash leaves a stamp that matches the files
         _write_text(work / config.BRIEF_KEY_FILE, brief_key(brief))
 
@@ -102,9 +198,10 @@ def _recorded_style(work: Path) -> str | None:
     """The style the build's pictures are made in (P3-2), or None for a build with no record
     (made before styles, or not yet past its script), which counts as no choice made."""
     path = work / config.STYLE_FILE
-    if not path.exists():
+    text = _read_record(path)  # ValueError, one line, for a shape that is not a readable file (P1-20)
+    if text is None:
         return None
-    name = path.read_text(encoding="utf-8").strip()
+    name = text.strip()
     if name not in config.STYLES:
         raise ValueError(f"{path} says {name!r}, which is not a style ({', '.join(sorted(config.STYLES))}); "
                          "fix or delete the file")
@@ -124,22 +221,25 @@ def pick_style(flag: str | None, recorded: str | None, default: str) -> tuple[st
 
 def _record_style(work: Path) -> None:
     """Before any picture is made, so a run that stops partway leaves the style it was making."""
-    if _recorded_style(work) != config.STYLE:
-        _write_text(work / config.STYLE_FILE, config.STYLE)
+    path = work / config.STYLE_FILE
+    shape = _refuse_in_the_way(path)  # P1-20: first, and never through the raw reader
+    # A link counts as different, whatever it reads or leads to: it is replaced by a regular file (P3-9 adv_3), because
+    # one whose target merely says the same would change this build's style when the other record changes (C1).
+    if shape == "broken" or path.is_symlink() or _recorded_style(work) != config.STYLE:
+        _write_text(path, config.STYLE)
 
 
 def _recorded_veo(work: Path) -> str | None:
     """Whether the build allows Veo (P3-9): "on" or "off", or None for a build with no record (made
     before P3-9, or never told), which counts as no choice made. Reads only."""
     path = work / config.VEO_FILE
-    if not path.exists():
+    text = _read_record(path, veo=True)  # ValueError, one line, for a shape that is not a readable file (P1-20)
+    if text is None:
         return None
-    try:
-        name = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError) as e:
-        raise ValueError(f"{path} cannot be read ({type(e).__name__}); fix or delete the file") from None
+    name = text.strip()
     if name not in ("on", "off"):
-        raise ValueError(f"{path} says {name!r}, which is not on or off; fix or delete the file")
+        raise ValueError(f"{path} says {name!r}, which is not on or off; "
+                         f"{_way_out(path, '', veo=True)}")
     return name
 
 
@@ -165,9 +265,18 @@ def _record_veo(work: Path, choice: str, source: str) -> None:
     so a later change of the default reaches old builds. An unchanged record is never rewritten.
     If the write fails the choice exists nowhere, so the run stops and says so: a rerun with no flag
     would otherwise be on by default and buy Veo clips (D20) without a word."""
-    recorded = _recorded_veo(work)
-    if (choice == "off" or source == "--ai-video") and recorded != choice:
-        path = work / config.VEO_FILE
+    path = work / config.VEO_FILE
+    shape = _refuse_in_the_way(path)  # P1-20: before anything is written, and never through the raw reader
+    linked = path.is_symlink()
+    try:
+        recorded = None if shape == "broken" else _recorded_veo(work)
+    except ValueError:
+        if not linked:  # a regular file with a bad value: main exits 2 before this, as ever
+            raise
+        recorded = None
+    # A link is always "different" (C1): never kept because its target says the same, for the target can change
+    # later, and this build's choice with it. The message below still names what a readable link says.
+    if (choice == "off" or source == "--ai-video") and (linked or recorded != choice):
         try:
             _write_text(path, choice + "\n")
         except OSError as e:
@@ -270,11 +379,13 @@ def _record_seed(work: Path, seed: Path) -> None:
     """Write the folder the build is seeded from (P3-4), an absolute path, atomically and only when it
     changes. Readers: `_recorded_seed`, on a rerun without --brief."""
     path, text = work / config.SEED_FILE, str(seed.resolve())
+    shape = _refuse_in_the_way(path)  # P1-20: a folder at the name is one line, not IsADirectoryError
     try:
-        current = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):  # none, or one nobody can read (hand-edited): replaced
+        current = read_regular_text(path) if shape == "file" else None  # universal newlines, as the reader
+    except (OSError, UnicodeDecodeError):  # none, a link to nothing, a swapped-in FIFO, or one nobody can read: replaced
         current = None
-    if current != text:
+    # Compared as the reader sees it (D): `path\n` by hand is the same record. A link is always replaced (C1).
+    if path.is_symlink() or current is None or current.removesuffix("\n") != text:
         _write_text(path, text)
 
 
@@ -298,7 +409,7 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
       finds a valid script. Otherwise ONE line says why, and nothing is seeded (no error: the writer then
       fills the gap, with the kept brief)."""
     record = work / config.SEED_FILE
-    if not record.exists() or not _seed_needed(work):
+    if not os.path.lexists(record) or not _seed_needed(work):  # lexists: a link to nothing is a record, and a bad one
         return None, []
 
     def reject(why: str) -> tuple[None, list]:
@@ -306,9 +417,14 @@ def _recorded_seed(work: Path, brief: str) -> tuple[Path | None, list[Path]]:
         return None, []
 
     try:
-        text = record.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
-        return reject(f"cannot read it ({type(e).__name__})")
+        text = _read_record(record)
+    except BadRecord as e:  # a folder, a pipe, a link to nothing, text that is not UTF-8: one line, never opened blind
+        return reject(f"it {e.what}")
+    if text is None:  # gone since the check above
+        return None, []
+    # P1-20: one trailing newline (an editor's) is not part of the path. `_read_record` has read "\r\n" as "\n".
+    # Nothing else is stripped: a path may end in spaces.
+    text = text.removesuffix("\n")
     try:  # a record is hand-editable: whatever is wrong with it is one line, never a traceback
         folder = Path(text)
         if not text or not folder.is_absolute():
@@ -953,7 +1069,7 @@ def main():
             run_report.stage("QA")
             run.qa = qa.run_qa(final)  # writes qa.json next to the film
             qa.print_report(run.qa)
-    except RecordNotSaved as e:  # the report was written by the block; nothing broader is caught
+    except (RecordNotSaved, RecordInTheWay) as e:  # the report was written by the block; nothing broader is caught
         print(e, file=sys.stderr)
         sys.exit(1)
     if not run.qa["passed"]:  # outside the block: SystemExit would be written up as a stop

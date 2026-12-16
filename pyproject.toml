@@ -9,6 +9,8 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # the adversary's tests import the `rec` fixture from test_recorder and take it as an argument
 "tests/test_adversary_p3_10.py" = ["F811"]
+"tests/test_odd_records.py" = ["F811"]
+"tests/test_adversary_p1_20.py" = ["F811"]
 
 [tool.pytest.ini_options]
 markers = [
