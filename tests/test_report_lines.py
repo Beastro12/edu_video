@@ -8,6 +8,8 @@ faked meter, so what the report shows is what assembly told the run (E1: assembl
 import json
 import math
 import re
+import signal
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -541,6 +543,63 @@ def test_a_stop_during_the_estimate_is_a_stop_before_the_script_stage_and_says_i
     assert sec["Audio"].strip().startswith("Not reached") and film.work.joinpath("run_report.md").exists()
 
 
+@pytest.fixture
+def sigint_raises():
+    """Python's own SIGINT handler (a process started in the background inherits SIGINT ignored)."""
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, old)
+
+
+def test_a_real_ctrl_c_inside_the_estimates_probe_stops_the_run_cleanly_and_the_rerun_finishes(film, monkeypatch, sigint_raises):
+    """A real SIGINT at the one blocking call the estimate adds (ffprobe of a cached narration, for a Manim scene): the
+    report says the estimate was not made, the marker is gone, nothing is half written, and the rerun is a normal run."""
+    film.run()  # the narrations are cached now, so the estimate probes them
+    real = pipeline.duration
+    monkeypatch.setattr(pipeline, "duration", lambda path: signal.raise_signal(signal.SIGINT))
+    with pytest.raises(KeyboardInterrupt):
+        film.run()
+    sec = film.sec()
+    assert field(sec["header"], "Outcome") == "stopped at setup: KeyboardInterrupt"
+    assert estimate_line(sec["Costs"]) == "Estimate at start: not made (stopped)."
+    assert not list((film.work / config.RUNNING_DIR).glob("*.json")), "the run's marker is removed with its report"
+    assert not list(film.work.glob("run_report*.partial*"))
+    monkeypatch.setattr(pipeline, "duration", real)
+    film.run()
+    assert field(film.sec()["header"], "Outcome") == "finished"
+    assert re.match(r"Estimate at start: €", estimate_line(film.sec()["Costs"]))
+
+
+def test_another_process_writing_the_same_ledger_while_the_run_goes_is_not_this_runs_spend(film, monkeypatch):
+    """A second process (another run of this film, and another film) appends to the shared ledger while this run
+    estimates, buys and reports: the line and the table count only this run's own entries."""
+    stop = threading.Event()
+    foreign = [{"film": "topic", "run": "another-run", "provider": "anthropic", "est_cost_eur": 0.002},
+               {"film": "another-film", "run": "x", "provider": "google", "est_cost_eur": 0.003}]
+
+    def other_process():
+        while not stop.is_set():
+            with ledger.ledger_path().open("a") as f:  # whole lines, as ledger.record writes them
+                for e in foreign:
+                    f.write(json.dumps({"time": "2026-12-16T09:00:00+00:00", "model": "m", "units": {"images": 1}, **e}) + "\n")
+            time.sleep(0.001)
+
+    ledger.ledger_path().parent.mkdir(parents=True, exist_ok=True)
+    real = pipeline.estimate_cost
+    thread = threading.Thread(target=other_process)
+    monkeypatch.setattr(pipeline, "estimate_cost", lambda *a, **k: (thread.start() if not thread.is_alive() else None, real(*a, **k))[1])
+    try:
+        film.run()
+    finally:
+        stop.set()
+        thread.join()
+    mine = [e for e in ledger_lines() if e.get("run") not in (None, "another-run", "x")]
+    spent = sum(e["est_cost_eur"] for e in mine)
+    assert 0 < spent < 1.0 and len(ledger_lines()) > len(mine)
+    assert f"this run's ledger: €{spent:.3f}" in estimate_line(film.sec()["Costs"])
+    assert field(film.sec()["header"], "Outcome") == "finished"
+
+
 def test_a_run_refused_for_its_brief_still_has_its_estimate_line(film, monkeypatch, tmp_path):
     """E8: the refusal (D25's guard) comes after the estimate, which is made as for any run."""
     monkeypatch.setattr(pipeline, "get_script", REAL_GET_SCRIPT)
@@ -828,12 +887,19 @@ def test_the_closest_check_is_the_one_with_the_least_room_for_its_own_limit(film
     assert closest(film) == "Closest to its limit: ducking (+1.00 dB)."
 
 
-def test_a_true_peak_half_a_db_under_the_ceiling_is_judged_on_a_one_db_scale(film):
+def test_a_true_peak_is_judged_on_a_one_db_scale(film):
+    """QA_MAX_TRUE_PEAK_DBTP is a ceiling, not a width: half a dB under it is 0.5 of the yardstick (E6)."""
     qa_with(film,
-            loudness=qa.check(True, -15.5, "t", limit=1.0, margin=0.6),
+            loudness=qa.check(True, -15.6, "t", limit=1.0, margin=0.4),
             true_peak=qa.check(True, -1.5, "t", limit=-1.0, margin=0.5))
     film.run()
-    assert closest(film) == "Closest to its limit: true_peak (+0.50 dB)."
+    assert closest(film) == "Closest to its limit: loudness (+0.40 LU)."  # 0.4 < 0.5; on a 6 dB scale the peak would win
+
+    qa_with(film,
+            loudness=qa.check(True, -15.6, "t", limit=1.0, margin=0.4),
+            true_peak=qa.check(True, -1.3, "t", limit=-1.0, margin=0.3))
+    film.run()
+    assert closest(film) == "Closest to its limit: true_peak (+0.30 dB)."
 
 
 def test_a_failed_check_is_named_first_even_beside_a_passed_one_with_less_room(film):
