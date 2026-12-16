@@ -287,3 +287,28 @@ approve them rather than Claude.
 **Recommend:** yes to `opusplan` + `high` for sessions started in edu_video. Note that unattended
 runs then implement on Sonnet, which the ledger shows is as reliable as Opus here when specs state
 their invariants (docs/AGENT_LEDGER.md A4).
+
+## 2026-12-16 — Start here (next stop): what changed, and three small things for you
+**Done since 2026-12-15** (all on `auto/dev`, each spec-checked, reviewed and run through the full suite; details in
+docs/PROGRESS.md):
+- **P3-9, the build remembers whether Veo is allowed (D35).** Run once with `--no-ai-video` and later runs
+  without the flag stay off; `--ai-video` turns it back on. If the record can't be saved, the run stops and says
+  which flag to retype. **Mind:** deleting `build/<slug>/ai_video` puts the build back on the default, which is Veo
+  on; the refusal messages now say so.
+- **P3-8, the run report for the first live runs (D36).** It shows how hard the levelling worked, how many
+  attempts each still took, how close each QA check came to its limit, and the estimate made at the start next to
+  what the run spent.
+- **P1-17, P1-21, P1-22, test hygiene.** Two test-order leaks are fixed. A check now fails `make check` on a
+  repeated BACKLOG or DECISIONS id.
+- **P1-20, a record in an odd shape** (a folder, a pipe, a broken link, non-UTF-8 text) is one line, never a
+  traceback or a hang. A link that one build's record made into another's is replaced, so one build can't flip
+  another's Veo choice.
+
+**For you:**
+1. **Delete the merged work branches** (only you delete branches): `wip/hygiene`, `wip/p1-14`, `wip/p1-20`,
+   `wip/p2-8`, `wip/p3-10`, `wip/p3-7`, `wip/p3-8`, `wip/p3-9`. Everything on them is on `auto/dev`.
+2. **One edit to CLAUDE.md, yours to keep or revert.** At P3-9's acceptance (481c062) I added `--ai-video` to the
+   command line under "Commands": `[--no-ai-video | --ai-video]`. No hard rule forbids it, but an earlier note
+   here says I don't edit CLAUDE.md myself.
+3. **Still open from before:** the opusplan settings (2026-10-16), music rights, and the first film's budget.
+   The live steps in PLAN (the first preflight with RECORD_LIVE=1, `--tts-sample`, `make smoke`) wait for your keys.
