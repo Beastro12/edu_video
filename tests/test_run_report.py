@@ -41,13 +41,27 @@ def sections(text: str) -> dict[str, str]:
 
 
 def rows(section: str) -> list[list[str]]:
-    """The cells of each row of the section's table, without its header and separator."""
-    lines = [line for line in section.splitlines() if line.startswith("|")]
+    """The cells of each row of the section's first table, without its header and separator (P3-8: Costs has a second
+    table, the estimate's, after the first one's blank line)."""
+    lines = []
+    for line in section.splitlines():
+        if line.startswith("|"):
+            lines.append(line)
+        elif lines:
+            break
     return [[c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]] for line in lines[2:]]
 
 
 def field(text: str, name: str) -> str:
     return re.search(rf"^- \*\*{name}:\*\* (.*)$", text, flags=re.M).group(1)
+
+
+def margin_cell(name: str, check: dict) -> str:
+    """What the Margin column shows for a check as qa.run_qa returned it (P3-8)."""
+    if "margin" not in check:
+        return "—"
+    unit = {"duration": "%", "loudness": "LU", "true_peak": "dB", "ducking": "dB"}[name]
+    return f"{'+' if check['passed'] else '−'}{abs(check['margin']):.2f} {unit}"
 
 
 def euros(cell: str) -> float:
@@ -275,7 +289,9 @@ def test_fallbacks_show_in_the_scene_table_with_the_reason_on_file(film):
                                       ["3", "c3", "still", "still"], ["4", "c4", "still", "manim"],
                                       ["5", "c5", "manim", "manim"]]
     notes = [r[4] for r in table]
-    assert notes[0] == notes[2] == notes[4] == "", "scenes that went as planned carry no note"
+    # P3-8 (pinned-test change): a still that went through the review now says on which attempt it was accepted
+    assert notes[0] == notes[4] == "", "scenes that went as planned and made no still carry no note"
+    assert notes[2] == "still: accepted on attempt 1 of 2"
     assert notes[1].startswith("Veo failed: RuntimeError: Veo returned no video")
     assert "still rejected 2 times" in notes[3] and "it shows a ruler with letters on it" in notes[3]
     assert "Used: 1 ai, 2 still, 2 manim." in scenes
@@ -317,7 +333,7 @@ def test_a_veo_scene_that_fell_back_without_a_failure_on_file_says_what_that_mea
     table = rows(sections(film.report())["Scenes"])
     assert [r[3] for r in table[:2]] == ["still", "still"]
     assert table[0][4] == ("Veo: no failure on file (a transient error or the daily cap, which are not "
-                           "recorded; see the console log)")
+                           "recorded; see the console log); still: accepted on attempt 1 of 2")  # P3-8
     steps = sections(film.report())["Next steps"]
     assert "- Scene 1 fell back to a still: Veo: no failure on file" in steps and "a rerun asks again" in steps
 
@@ -417,9 +433,10 @@ def test_a_finished_run_times_every_stage_and_reports_what_the_real_qa_returned(
         assert e.code == 1 and not returned[0]["passed"]
     sec = sections(real_film.report())
     assert sec["QA"].lstrip().startswith(f"{'PASSED' if returned[0]['passed'] else 'FAILED'} `{returned[0]['video']}`")
+    # P3-8 (pinned-test change, E7): the Margin column, after Target
     assert rows(sec["QA"]) == [
         [name, "ok" if c["passed"] else "FAIL", "n/a" if c["value"] is None else str(c["value"]), c["target"],
-         c.get("detail", "")] for name, c in returned[0]["checks"].items()]
+         margin_cell(name, c), c.get("detail", "")] for name, c in returned[0]["checks"].items()]
     timings = rows(sec["Timings"])
     assert [r[0] for r in timings] == [*STAGES, "Total"]
     for stage, seconds in timings:
@@ -434,7 +451,7 @@ def test_the_report_lists_qa_check_by_check(film):
     assert sec["QA"].lstrip().startswith("PASSED `test-film.mp4`")
     table = rows(sec["QA"])
     assert [(r[0], r[1]) for r in table] == [("duration", "ok"), ("loudness", "ok"), ("ducking", "ok")]
-    assert table[2] == ["ducking", "ok", "8.4", "≥ 6.0 dB", "12 speech / 9 pause windows"]
+    assert table[2] == ["ducking", "ok", "8.4", "≥ 6.0 dB", "—", "12 speech / 9 pause windows"]  # P3-8: no margin made
 
 
 def test_a_failed_qa_check_is_the_outcome_and_a_next_step(film):
@@ -446,7 +463,7 @@ def test_a_failed_qa_check_is_the_outcome_and_a_next_step(film):
     sec = sections(film.report())
     assert field(sec["header"], "Outcome") == "finished, QA failed"
     assert sec["QA"].lstrip().startswith("FAILED `test-film.mp4`")
-    assert ["ducking", "FAIL", "4.2", "≥ 6.0 dB", "12 speech / 9 pause windows"] in rows(sec["QA"])
+    assert ["ducking", "FAIL", "4.2", "≥ 6.0 dB", "—", "12 speech / 9 pause windows"] in rows(sec["QA"])  # P3-8
     assert "- QA check `ducking` failed: 4.2 (target ≥ 6.0 dB; 12 speech / 9 pause windows)" in sec["Next steps"]
 
 
@@ -778,7 +795,7 @@ def test_the_layout_and_the_numbers_with_a_fixed_clock(tmp_path, monkeypatch):
         run.script = {"title": "A Title", "scenes": []}
         run.outcome = "script only"
     text = (work / "run_report.md").read_text(encoding="utf-8")
-    assert list(sections(text)) == ["header", "Costs", "Timings", "Scenes", "QA", "Next steps"]
+    assert list(sections(text)) == ["header", "Costs", "Timings", "Scenes", "Audio", "QA", "Next steps"]  # P3-8: Audio
     assert field(text, "Started") == "2026-10-14 09:30:05 UTC"
     assert dict(rows(sections(text)["Timings"])) == {
         "script": "3.0 s", "narration": "4.5 s", "visuals": "not reached", "scene clips": "not reached",

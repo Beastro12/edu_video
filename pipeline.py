@@ -924,6 +924,11 @@ def main():
     try:  # P3-9 fix 1: the one OSError that is a message, not a traceback
         with run_report.recording(work, args.topic, args.brief, brief, allow_veo,
                                   veo_source=veo_source, veo_choice=veo) as run:
+            # P3-8: what --estimate would say, with the same arguments, free and writing nothing; before the script
+            # stage, so the report can set it against this run's ledger. A failure of its own never stops the run.
+            run.make_estimate(lambda worst: estimate_cost(
+                args.minutes, work, allow_veo, args.skip_critic, worst_case=worst,
+                retry_failed=args.retry_failed, brief=brief, seed=seed))
             run_report.stage("script")
             if _brief_conflict(work, brief) is None:  # a refused run changes nothing; get_script says why
                 _record_veo(work, veo, veo_source)  # first, before the style: a failed style write can't cost the Veo choice
