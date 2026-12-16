@@ -6,7 +6,7 @@ from pathlib import Path
 import config
 import ledger
 from agents.llm import text
-from utils import atomic_output, content_key, duration, log, output_lock, run
+from utils import atomic_output, content_key, duration, log, output_lock, redact, run
 
 HAS_LATEX = shutil.which("latex") is not None
 CLASS_NAME = "DocScene"  # fixed, so the scene's position never leaks into the cache key
@@ -89,7 +89,7 @@ def _fit_timing(rendered: Path, target_s: float, messages: list[dict], py_file: 
     except ledger.BudgetExceeded:
         raise
     except Exception as e:  # noqa: BLE001 - a better fit is optional; the render we have is fine
-        log(f"    scene {scene_id}: retiming failed ({str(e)[-200:]}); keeping the original")
+        log(f"    scene {scene_id}: retiming failed ({redact(str(e))[-200:]}); keeping the original")
         return rendered
     better = _timing_error(new, target_s) < _timing_error(got, target_s)
     log(f"    scene {scene_id}: retimed to {new:.1f} s ({'kept' if better else 'no better; keeping the original'})")
@@ -117,7 +117,7 @@ def _make(scene: dict, target_s: float, out_dir: Path, atmospheric: bool, out: P
         try:
             rendered = _render(py_file, CLASS_NAME, out_dir / "manim_media")
         except RuntimeError as e:
-            last_error = str(e)[-2500:]
+            last_error = redact(str(e))[-2500:]
             log(f"    scene {scene['id']}: manim attempt {attempt} failed; asking Claude to fix")
             messages += [
                 {"role": "assistant", "content": reply},
