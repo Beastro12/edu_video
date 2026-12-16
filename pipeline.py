@@ -154,12 +154,28 @@ def pick_veo(flag: str | None, recorded: str | None) -> tuple[str, str]:
     return "on", "default"
 
 
+class RecordNotSaved(OSError):
+    """The Veo choice could not be written (a full disk, say). Built with one argument, the message the
+    person reads (`str(e)`), which says the choice was lost and what to type next (P3-9 fix 1)."""
+
+
 def _record_veo(work: Path, choice: str, source: str) -> None:
     """Before the script stage, like the style. The CHOICE is recorded, never whether a key exists.
     Only `off`, or `on` typed as --ai-video, is written: a run that is on by default writes nothing,
-    so a later change of the default reaches old builds. An unchanged record is never rewritten."""
-    if (choice == "off" or source == "--ai-video") and _recorded_veo(work) != choice:
-        _write_text(work / config.VEO_FILE, choice + "\n")
+    so a later change of the default reaches old builds. An unchanged record is never rewritten.
+    If the write fails the choice exists nowhere, so the run stops and says so: a rerun with no flag
+    would otherwise be on by default and buy Veo clips (D20) without a word."""
+    recorded = _recorded_veo(work)
+    if (choice == "off" or source == "--ai-video") and recorded != choice:
+        path = work / config.VEO_FILE
+        try:
+            _write_text(path, choice + "\n")
+        except OSError as e:
+            flag = "--no-ai-video" if choice == "off" else "--ai-video"
+            still = f"; the build still says {recorded}" if recorded is not None else ""
+            why = " ".join(f"{type(e).__name__}: {e}".split())
+            raise RecordNotSaved(f"your Veo choice ({choice}) was NOT saved; rerun with {flag}{still}; "
+                                 f"could not write {path}: {why}") from e
 
 
 def _seed_folder(brief_path: Path, work: Path) -> Path | None:
@@ -905,32 +921,36 @@ def main():
         ap.error(problem)
     work.mkdir(parents=True, exist_ok=True)
     # P2-3: build/<slug>/run_report.md is written however this block ends
-    with run_report.recording(work, args.topic, args.brief, brief, allow_veo,
-                              veo_source=veo_source, veo_choice=veo) as run:
-        run_report.stage("script")
-        if _brief_conflict(work, brief) is None:  # a refused run changes nothing; get_script says why
-            _record_style(work)  # first, like brief.key: a run that stops in the script stage keeps it
-            _record_veo(work, veo, veo_source)  # P3-9: the same point and guard
-        if seed is not None:
-            seed_script(seed, seed_chapters, work, brief, recorded=recorded_seed)
+    try:  # P3-9 fix 1: the one OSError that is a message, not a traceback
+        with run_report.recording(work, args.topic, args.brief, brief, allow_veo,
+                                  veo_source=veo_source, veo_choice=veo) as run:
+            run_report.stage("script")
+            if _brief_conflict(work, brief) is None:  # a refused run changes nothing; get_script says why
+                _record_veo(work, veo, veo_source)  # first, before the style: a failed style write can't cost the Veo choice
+                _record_style(work)  # before get_script, like brief.key: a run that stops in the script stage keeps it
+            if seed is not None:
+                seed_script(seed, seed_chapters, work, brief, recorded=recorded_seed)
 
-        script = run.script = get_script(args.topic, args.minutes, work, args.skip_critic, brief)
-        if brief is not None:
-            keep_brief(brief, work)
-        if args.script_only:
-            run.outcome = "script only"
-            print(f"Script saved to {work / 'script.json'}. Edit it, then rerun without --script-only.")
-            return
+            script = run.script = get_script(args.topic, args.minutes, work, args.skip_critic, brief)
+            if brief is not None:
+                keep_brief(brief, work)
+            if args.script_only:
+                run.outcome = "script only"
+                print(f"Script saved to {work / 'script.json'}. Edit it, then rerun without --script-only.")
+                return
 
-        final = render_film(script, work, allow_veo, args.topic, args.retry_failed)
-        run_report.stage("metadata")
-        metadata.write_metadata(work)  # metadata.json + subtitles.srt for YouTube
-        print(f"• YouTube metadata: {work / 'metadata.json'}, {work / 'subtitles.srt'}")
-        run_report.stage("thumbnail")  # after metadata: the title is its
-        run.thumbnail = thumbnail.make(work, Failures(failure_log.path(work), retry=args.retry_failed))
-        run_report.stage("QA")
-        run.qa = qa.run_qa(final)  # writes qa.json next to the film
-        qa.print_report(run.qa)
+            final = render_film(script, work, allow_veo, args.topic, args.retry_failed)
+            run_report.stage("metadata")
+            metadata.write_metadata(work)  # metadata.json + subtitles.srt for YouTube
+            print(f"• YouTube metadata: {work / 'metadata.json'}, {work / 'subtitles.srt'}")
+            run_report.stage("thumbnail")  # after metadata: the title is its
+            run.thumbnail = thumbnail.make(work, Failures(failure_log.path(work), retry=args.retry_failed))
+            run_report.stage("QA")
+            run.qa = qa.run_qa(final)  # writes qa.json next to the film
+            qa.print_report(run.qa)
+    except RecordNotSaved as e:  # the report was written by the block; nothing broader is caught
+        print(e, file=sys.stderr)
+        sys.exit(1)
     if not run.qa["passed"]:  # outside the block: SystemExit would be written up as a stop
         sys.exit(1)
 
