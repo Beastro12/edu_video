@@ -582,3 +582,8 @@ dropped constraints. Those are the reasons the design check and the plan review 
 | 2026-12-16 | ac62a | Sonnet | implementer | P1-24 | 1 | success (orchestrator-reviewed) | 10 tests, 7 mutations killed; swapped glob for iterdir so E2's dangling link is reachable (sound: the same folders in the same order); 1625 passed |
 | 2026-12-16 | afcf4 | Opus | design checker | P1-16 | 1 | success | GO-with-changes E1–E8: a fifth leaking site (a tail cut, manim_agent:92) that my grep missed; a no-key test can't tell the right fix from a crashing one; pytest echoes captured output on failure |
 | 2026-12-16 | main | Opus | orchestrator (spec) | P1-16 | — | needs fix | my site grep matched only `[:N]` and missed `[-N:]`; I wrote the regex from the BACKLOG's wording, not from the shapes a cut can take |
+| 2026-12-17 | a1a43 | Sonnet | implementer | P1-16 | 1 | success | 72 tests, 22 mutations killed plus 9 pins; found a whole-key leak into a Claude prompt (manim :120) that the spec under-described |
+| 2026-12-17 | a1a5b | Opus | reviewer | P1-16 | 1 | success | ACCEPT: W1 (utils.run cuts stderr before redact; probed: 10 chars); every route to a Claude prompt checked; 17 own mutations |
+| 2026-12-17 | main | Opus | orchestrator (spec) | P1-16 fix 1 | — | needs fix | I wrote "longest_run misses a run at the end" as today's behaviour from the reviewer's note that a MUTANT survived; the probe says the real code finds it |
+| 2026-12-17 | a1a5b | Opus | design checker | P1-16 fix 1 | 2 | success | GO-with-changes E1–E4: corrected my S1 claim; the key must travel by env var, not in the `-c` source |
+| 2026-12-17 | a1a43 | Sonnet | implementer | P1-16 | 2 (fix) | success (orchestrator-reviewed) | 5 tests, 7 mutations killed; 1702 passed |

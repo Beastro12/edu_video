@@ -309,7 +309,7 @@ docs/PROGRESS.md):
   (the refusal message lists them).
 
 **For you:**
-1. **Delete the merged work branches** (only you delete branches): `wip/hygiene`, `wip/p1-14`, `wip/p1-20`, `wip/p1-23`, `wip/p1-24`,
+1. **Delete the merged work branches** (only you delete branches): `wip/hygiene`, `wip/p1-14`, `wip/p1-20`, `wip/p1-23`, `wip/p1-24`, `wip/p1-16`,
    `wip/p2-8`, `wip/p3-10`, `wip/p3-7`, `wip/p3-8`, `wip/p3-9`. Everything on them is on `auto/dev`.
 2. **One edit to CLAUDE.md, yours to keep or revert.** At P3-9's acceptance (481c062) I added `--ai-video` to the
    command line under "Commands": `[--no-ai-video | --ai-video]`. No hard rule forbids it, but an earlier note

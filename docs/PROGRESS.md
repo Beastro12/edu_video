@@ -1382,3 +1382,37 @@ placeholder, where it could print the real path. The wording came from my spec, 
 than reopening the task.
 
 NEXT — P1-15, P1-16 and P1-18 (small safety items), then P3-11, P3-12 and P1-19.
+
+## 2026-12-17 P1-16 accepted: redact before cutting, everywhere
+- Six sites used to cut error text before redacting it, so a key straddling the cut kept its first
+  (or last) 10 characters:
+  - pipeline.py's Veo, still and image fallbacks;
+  - retries.py's retry line;
+  - manim_agent's retime and fix-prompt text.
+- All six are now `redact(...)` first. At manim :120 the whole key could reach a Claude prompt on the
+  base.
+- `utils.run`'s stderr tail is fixed too (review W1).
+- An AST tripwire in `make check` flags any new cut of raw text.
+- Leak tests per site set fake keys, take the output with `readouterr` first, and never echo a fragment.
+  A subprocess test pins pytest's own failure report.
+- Merged as one commit, 50d1332: the total diff of wip/p1-16 (954f341, 2987f2a, b87fe81) against its
+  base 1885cd0.
+- Specs: docs/specs/P1-16.md (E1–E8) and P1-16_fix1.md (E1–E4).
+- DECISIONS: a P1-16 note ("redact, then cut, enforced").
+- BACKLOG: P1-16 ticked. P1-25 holds the remaining gaps (an unredacted traceback, a split key, header
+  reprs).
+
+CHECKED:
+- **Review a1a5b:** ACCEPT.
+  - It reran the rule on base: 6 hits, then 0.
+  - Each site leaked 10 characters on base (the whole key at :120).
+  - It checked every route to a Claude prompt.
+  - 17 of its own mutations.
+- **Fix round:** I read the diff (one product line).
+- **`make check`:** 1702 passed on wip/p1-16; 1702 passed, 9 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs.
+
+NEXT — P1-15 (a socket backstop for offline tests) and P1-18 (widen the genai guard), then P1-25.

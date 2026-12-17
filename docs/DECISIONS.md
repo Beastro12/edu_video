@@ -791,6 +791,16 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
   - The remaining sites are P1-16.
 - **It needs D30.** `--image` goes through `image_agent._buy`, so P3-6 lands with or after P0-8.
 
+- **P1-16 note (2026-12-17): redact, then cut, enforced.** Every cut of text that may carry a provider error
+  or subprocess output is `redact(...)` first: the six former cut-then-redact sites (pipeline's three visual
+  fallbacks, the retry line, manim's retime and fix prompts) and `utils.run`'s stderr tail.
+  - `tests/test_redact_cuts.py` holds an AST tripwire over the product code. It flags a slice of `str(...)`,
+    `repr(...)` or `.text`, and precision truncation (f-string `.N`, `%.Ns`, `{:.N}`, `textwrap.shorten`).
+    A `# redact-ok: <reason>` comment (at least 8 characters, with a letter) allows a line.
+  - The tripwire's documented misses (a variable, `.args`, method chains, `.stderr`, other sliced calls) are
+    covered by leak tests per site, run with fake keys.
+  - Remaining gaps, none reachable today, are BACKLOG P1-25.
+
 **D32 — The master is one constant gain, read first (P2-8, P2-9; 2026-11-21).**
 - **Reading.** The pre-master mix is read with `METER` (`ebur128=peak=true`). That is the same
   graph QA renders with `master=False`.
