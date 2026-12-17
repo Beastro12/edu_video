@@ -299,6 +299,8 @@ DRIVER = textwrap.dedent('''
         if mode == "raise-redact-broken":
             utils.redact = lambda text: (_ for _ in ()).throw(ValueError("redaction broke"))
             raise RuntimeError(TEXT)
+        if mode == "refusal":  # make_pilot's own Refusal class: run_path's temporary __main__ holds it
+            raise sys.modules["__main__"].Refusal(TEXT)
         if mode == "oserror":
             raise OSError(TEXT)
         if mode == "kbi":
@@ -397,6 +399,14 @@ def test_e5_make_pilot_prints_an_oserror_through_redact(tmp_path):
     assert n == 0, f"{n} 8-character runs of a key on the output"
     assert "stopped by OSError" in err and "***" in err
     assert code == 1
+
+
+def test_e5_make_pilot_prints_a_refusal_through_redact(tmp_path):
+    code, out, err = run_entry(tmp_path, "scripts/make_pilot.py", "refusal", where="slugify")
+    n = leak_count(out + err)
+    assert n == 0, f"{n} 8-character runs of a key on the output"
+    assert "make_pilot.py:" in err and "***" in err
+    assert code == 2
 
 
 @pytest.mark.parametrize("script", ENTRY)
