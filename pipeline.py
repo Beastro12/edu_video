@@ -36,6 +36,7 @@ from utils import (
     load_json,
     log,
     read_regular_text,
+    redact,
     save_json,
     slugify,
     video_duration,
@@ -657,18 +658,18 @@ def make_visual(scene: dict, target_s: float, out_dir: Path, allow_veo: bool,
         except FailedEarlier as e:
             log(f"    scene {scene['id']}: Veo {e}; using a still")
         except Exception as e:  # noqa: BLE001
-            log(f"    scene {scene['id']}: Veo failed ({str(e)[:100]}); trying a still")
+            log(f"    scene {scene['id']}: Veo failed ({redact(str(e))[:100]}); trying a still")
     if vt in ("ai_video", "still") and image_agent.available():
         try:
             return image_agent.reviewed_still(scene, out_dir, failures), "still"
         except ledger.BudgetExceeded:
             raise
         except image_agent.StillRejected as e:
-            log(f"    scene {scene['id']}: still failed review ({str(e)[:120]}); falling back to Manim")
+            log(f"    scene {scene['id']}: still failed review ({redact(str(e))[:120]}); falling back to Manim")
         except FailedEarlier as e:
             log(f"    scene {scene['id']}: image model {e}; falling back to Manim")
         except Exception as e:  # noqa: BLE001
-            log(f"    scene {scene['id']}: image model failed ({str(e)[:100]}); falling back to Manim")
+            log(f"    scene {scene['id']}: image model failed ({redact(str(e))[:100]}); falling back to Manim")
     atmospheric = vt != "manim"
     return manim_agent.render_scene(scene, target_s, out_dir, atmospheric), "manim"
 

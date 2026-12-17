@@ -23,7 +23,7 @@ def run(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
     result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if result.returncode != 0:
         raise CommandFailed(
-            f"Command failed: {' '.join(cmd)}\n--- stderr (tail) ---\n{result.stderr[-3000:]}"
+            f"Command failed: {' '.join(cmd)}\n--- stderr (tail) ---\n{redact(result.stderr)[-3000:]}"
         )
     return result
 
