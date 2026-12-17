@@ -143,7 +143,8 @@ def test_a_test_that_swallows_the_refusal_fails_at_teardown():
     assert outcome(out, "test_0_a_clean_test_passes", "PASSED"), out[-2000:]
     assert outcome(out, "test_1_swallows_the_refusal", "PASSED"), "its own body passes: it swallowed the error"
     error = error_text(out, "test_1_swallows_the_refusal", "teardown")
-    assert error and "the test resolved or connected off-host" in error and "example.com" in error, out[-2000:]
+    assert error and "test_1_swallows_the_refusal resolved or connected off-host" in error, out[-2000:]
+    assert "example.com" in error and "or a thread" not in error, "a refusal on the main thread is the test's own"
 
 
 def test_a_refusal_left_in_the_record_by_a_thread_fails_the_next_test_and_names_it():
@@ -151,6 +152,7 @@ def test_a_refusal_left_in_the_record_by_a_thread_fails_the_next_test_and_names_
     out = run_cases()
     error = error_text(out, "test_3_is_the_test_after_the_leak", "setup")
     assert error and "a thread of an earlier test" in error and TEST_NET in error, out[-2000:]
+    assert "test_2_leaves_a_thread_that_connects_after_its_teardown" in error, "W1: names the test that was running"
     assert outcome(out, "test_4_passes_again_after_the_leak_was_reported", "PASSED"), out[-2000:]
 
 
@@ -162,6 +164,17 @@ def test_a_pilot_world_fails_its_own_teardown_on_a_refusal():
     start = out.index("ERROR at teardown of test_6_a_pilot_world_asserts_the_backstops_record")
     report = out[start:out.index("= PASSES =") if "= PASSES =" in out[start:] else None]
     assert "the test opened a network connection" in report and "example.org" in report, report[-2000:]
+
+
+def test_a_thread_left_by_an_earlier_test_is_not_blamed_on_the_test_that_was_running():
+    """W1: the refusal came on a thread while test_8 was running. The report names test_8 'or a thread an earlier
+    test left running' and shows the refused address."""
+    out = run_cases()
+    assert outcome(out, "test_7_leaves_a_thread_waiting", "PASSED"), out[-2000:]
+    assert outcome(out, "test_8_is_running_when_the_thread_of_test_7_is_refused", "PASSED"), out[-2000:]
+    error = error_text(out, "test_8_is_running_when_the_thread_of_test_7_is_refused", "teardown")
+    assert error and "test_8_is_running_when_the_thread_of_test_7_is_refused, or a thread an earlier test left running" \
+        in error and TEST_NET in error, out[-2000:]
 
 
 # --- row 5: a live test --------------------------------------------------------------------------------------------
@@ -280,6 +293,20 @@ def test_the_proxy_variables_are_gone_for_the_test(proxy_listener):
     assert {name for name in _PROXY_VARS if name in os.environ} == set()
 
 
+def test_the_proxy_port_is_refused_on_any_loopback_name_for_connect_and_connect_ex(proxy_listener):
+    """S1: not only ("127.0.0.1", port). The listener's own port: the environment's real proxy is never used."""
+    port = proxy_listener.port
+    with expect_socket_refusals() as seen:
+        for host in ("127.0.0.2", "localhost", "127.0.0.1", "::ffff:127.0.0.1"):
+            with socket.socket() as s, pytest.raises(SocketOpened):
+                s.connect((host, port))
+            with socket.socket() as s, pytest.raises(SocketOpened):
+                s.connect_ex((host, port))
+    assert seen == [(kind, (host, port)) for host in ("127.0.0.2", "localhost", "127.0.0.1", "::ffff:127.0.0.1")
+                    for kind in ("connect", "connect_ex")]
+    nothing_connected(proxy_listener)
+
+
 def test_a_real_httpx_client_with_a_loopback_proxy_is_refused_at_the_proxy(proxy_listener):
     """A client built before the variables were removed (llm builds its own at import) still has the proxy.
     Its connect goes to loopback: the port is what is refused."""
@@ -324,6 +351,8 @@ def test_which_proxy_ports_are_read_from_the_environment():
     assert read(ALL_PROXY="127.0.0.1:1081") == {1081}, "no scheme"
     assert read(http_proxy="http://127.0.0.1") == {80} and read(HTTPS_PROXY="https://127.0.0.1") == {443}
     assert read(HTTPS_PROXY="http://[::1]:9999") == {9999}
+    for scheme in ("socks4", "socks4a", "socks5", "socks5h", "socks"):  # S3: socks has its own default port
+        assert read(ALL_PROXY=f"{scheme}://127.0.0.1") == {1080}, scheme
     assert read(HTTPS_PROXY="http://proxy.corp:3128", HTTP_PROXY="", ALL_PROXY="http://127.0.0.1:bad") == set()
     assert read(NO_PROXY="127.0.0.1:1", HTTPS_PROXY_FILE="x") == set()
 
@@ -335,7 +364,7 @@ def test_no_network_and_the_hand_made_guards_use_the_backstops_record(no_network
     with expect_socket_refusals():
         with pytest.raises(SocketOpened):
             socket.create_connection(("example.com", 443), timeout=1)
-        assert no_network == [("getaddrinfo", "example.com")], "one record: what the fixture counts is the backstop's"
+        assert [(r.kind, r.target) for r in no_network] == [("getaddrinfo", "example.com")], "one record: what the fixture counts is the backstop's"
     assert no_network == []
 
 
@@ -348,7 +377,7 @@ def test_expect_socket_refusals_takes_out_only_its_own_and_needs_at_least_one():
                 socket.getaddrinfo("inner.example", 80)
         assert inner == [("getaddrinfo", "inner.example")]
         from conftest import _REFUSALS
-        assert _REFUSALS == [("getaddrinfo", "outer.example")]
+        assert [(r.kind, r.target) for r in _REFUSALS] == [("getaddrinfo", "outer.example")]
     assert outer == [("getaddrinfo", "outer.example")]
     with pytest.raises(AssertionError, match="expected to be refused"):
         with expect_socket_refusals():
@@ -358,6 +387,11 @@ def test_expect_socket_refusals_takes_out_only_its_own_and_needs_at_least_one():
 # --- row 7: documented limits -----------------------------------------------------------------------------------------------
 
 def test_the_known_limits_are_in_the_backstops_docstring():
-    doc = " ".join(_install_backstop.__doc__.split())
-    for limit in ("subprocesses", "module- and session-scoped", "gethostbyname", "getfqdn", "ffmpeg"):
+    doc = " ".join(_install_backstop.__doc__.split()).lower()
+    for limit in ("subprocesses", "module- and session-scoped", "gethostbyname", "getfqdn", "ffmpeg", "between tests",
+                  "_socket"):
         assert limit in doc, limit
+    from test_genai_lifetime import inline_uses
+    scanner = " ".join(inline_uses.__doc__.split())
+    for limit in ("lambda", "importlib", "tuple alias", "class attribute", "dict of factories"):
+        assert limit in scanner, limit

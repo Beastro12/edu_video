@@ -77,8 +77,9 @@ def inline_uses(source: str) -> list[int]:
     `f = make`, `gc = google_client`), and through `functools.partial(<factory>, ...)` and an alias of it (P1-18).
 
     Known limits: an attribute read off a local Client that a function returns; a dict of factories, `attrgetter`,
-    an annotated alias (`f: object = make`). A rebound alias (`f = make` ... `f = something_else`) stays flagged: a
-    false alarm, the safe direction."""
+    an annotated alias (`f: object = make`), a lambda alias (`f = lambda: make()`), `getattr(google_client, "make")()`,
+    a tuple alias (`f, g = make, 1`), a factory held as a class attribute, `importlib.import_module`. A rebound
+    alias (`f = make` ... `f = something_else`) stays flagged: a false alarm, the safe direction."""
     tree = ast.parse(source)
     modules, funcs = set(), set()
     for node in ast.walk(tree):
@@ -107,7 +108,11 @@ def inline_uses(source: str) -> list[int]:
         if isinstance(f, ast.Name):
             return f.id in funcs
         if isinstance(f, ast.Attribute):
-            return f.attr in (FACTORY, "Client") and ast.unparse(f.value) in modules
+            owner = ast.unparse(f.value)
+            # `import google.genai` / `from google import genai`, then `google.genai.client.Client(...)` /
+            # `genai.client.Client(...)`: the submodule `client` of a genai module
+            return f.attr in (FACTORY, "Client") and (owner in modules or (
+                f.attr == "Client" and owner.endswith(".client") and owner[:-len(".client")] in modules))
         # functools.partial(<factory>, ...): calling it makes a Client (pilot_world.py uses this shape)
         return (isinstance(f, ast.Call) and bool(f.args) and ast.unparse(f.func).split(".")[-1] == "partial"
                 and is_factory_ref(f.args[0]))
@@ -165,6 +170,9 @@ BAD = [
     "import google.genai.client\ngoogle.genai.Client().models",
     "import agents\nagents.google_client.make().models",
     "from google.genai import client\nclient.Client(api_key='k').models",
+    # review a7aae C1: the `client` submodule reached through the genai module
+    "import google.genai\ngoogle.genai.client.Client(api_key='k').models",
+    "from google import genai\ngenai.client.Client(api_key='k').models",
     "from agents.google_client import make\ndef use():\n    return g().models\ng = f\nf = make",  # chain, out of order
 ]
 GOOD = [
@@ -183,6 +191,8 @@ GOOD = [
     "from thumbnail import make\nf = make\nf().models",
     "import functools\nimport assembly\nfunctools.partial(assembly.make)().x",
     "from . import thumbnail\nthumbnail.make().models",
+    "import google.genai\nc = google.genai.client.Client(api_key='k')\nc.models",
+    "import other\nother.client.Client().models",
 ]
 
 

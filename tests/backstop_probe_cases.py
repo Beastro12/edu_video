@@ -6,6 +6,8 @@ test that goes wrong, which a test cannot see from inside the test it is judging
 2. `test_2`: leaves a thread that connects off-host after the test's teardown. `test_3` (the next test) must then
    fail at setup and name the leak; `test_4` must pass again, since the leak was taken out of the record.
 3. `test_5`: marked live. It sees the real, unpatched socket functions.
+5. `test_7`, `test_8` (W1): a thread test_7 leaves is refused while test_8's body runs. test_8's teardown error must
+   name test_8 "or a thread an earlier test left running".
 4. `test_6`: a pilot world whose test swallows a refusal. The world fixture asserts the backstop's record (E4)."""
 import socket
 import threading
@@ -74,3 +76,26 @@ def test_6_a_pilot_world_asserts_the_backstops_record(world):
         socket.create_connection(("example.org", 443), timeout=1)
     except BaseException:  # noqa: BLE001
         pass
+
+
+LATE = {}
+
+
+def test_7_leaves_a_thread_waiting():
+    go, done = threading.Event(), threading.Event()
+
+    def late():
+        go.wait(30)
+        try:
+            socket.create_connection(("192.0.2.1", 80), timeout=1)
+        except BaseException:  # noqa: BLE001
+            pass
+        done.set()
+
+    LATE.update(go=go, done=done)
+    threading.Thread(target=late, daemon=True).start()
+
+
+def test_8_is_running_when_the_thread_of_test_7_is_refused():
+    LATE["go"].set()
+    assert LATE["done"].wait(30)

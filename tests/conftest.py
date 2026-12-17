@@ -8,11 +8,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.parse
 import wave
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 
@@ -141,6 +143,8 @@ def offline(request, monkeypatch, tmp_path):
         yield  # the backstop is not installed: a live test is meant to reach the network
         return
     _check_no_leaked_refusals()
+    global _CURRENT
+    _CURRENT = request.node.nodeid  # never cleared at teardown: a thread refused after it is still blamed on this test
     _install_backstop(monkeypatch)
     import config
     import ledger
@@ -172,7 +176,7 @@ def offline(request, monkeypatch, tmp_path):
     monkeypatch.setattr(anthropic.resources.models.Models, "retrieve", blocked)
     monkeypatch.setattr(google.genai, "Client", blocked)
     yield
-    _check_no_refusals_left("the test")
+    _check_no_refusals_left(request.node.nodeid)
 
 
 # --- P1-15: the network backstop ------------------------------------------------------------------------------
@@ -181,7 +185,15 @@ class SocketOpened(BaseException):
     """Not an Exception: no retry loop or fallback may swallow it."""
 
 
-_REFUSALS = []  # one list for the process (a thread of the code under test appends to it too): (kind, target)
+class Refusal(NamedTuple):
+    nodeid: str  # the test that was RUNNING when it was refused: not always the test that owns a leaked thread
+    kind: str
+    target: object
+    in_thread: bool  # raised on a thread other than the main one
+
+
+_REFUSALS = []  # one list for the process (a thread of the code under test appends to it too): Refusal entries
+_CURRENT = ""  # the nodeid of the offline test that set up last (reading it and appending a tuple are atomic)
 _PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
@@ -211,7 +223,8 @@ def _proxy_ports(environ):
             continue
         parsed = urllib.parse.urlsplit(value if "//" in value else "//" + value)
         try:
-            port = parsed.port or {"https": 443, "socks5": 1080, "socks5h": 1080}.get(parsed.scheme, 80)
+            port = parsed.port or {"https": 443, "socks": 1080, "socks4": 1080, "socks4a": 1080,
+                                  "socks5": 1080, "socks5h": 1080}.get(parsed.scheme, 80)
         except ValueError:
             continue
         if parsed.hostname and _is_local_name(parsed.hostname):
@@ -219,22 +232,30 @@ def _proxy_ports(environ):
     return ports
 
 
+def _pairs(entries):
+    return [(r.kind, r.target) for r in entries]
+
+
 def _check_no_leaked_refusals():
     """E7: a refusal in the record at setup came from a thread an earlier test left running. Fail this test and
-    name it; take it out so it does not fail every test after."""
+    name the test that was running when it was refused (W1); take it out so it does not fail every test after."""
     if _REFUSALS:
         leaked = list(_REFUSALS)
         _REFUSALS.clear()
-        pytest.fail(f"BACKSTOP: a thread of an earlier test resolved or connected off-host: {leaked}", pytrace=False)
+        who = ", ".join(sorted({r.nodeid for r in leaked}))
+        pytest.fail(f"BACKSTOP: a thread of an earlier test ({who}) resolved or connected off-host: {_pairs(leaked)}",
+                    pytrace=False)
 
 
-def _check_no_refusals_left(who):
+def _check_no_refusals_left(nodeid):
     """Row 3: a test fails at teardown if the record is not empty, even when the code under test swallowed the
-    SocketOpened it was raised."""
+    SocketOpened it was raised. A refusal from a thread other than the main one may come from a thread an earlier
+    test left running (the nodeid stored is the test running at that moment), so the message says so (W1)."""
     if _REFUSALS:
         left = list(_REFUSALS)
         _REFUSALS.clear()
-        pytest.fail(f"BACKSTOP: {who} resolved or connected off-host: {left}", pytrace=False)
+        who = f"{nodeid}, or a thread an earlier test left running," if any(r.in_thread for r in left) else nodeid
+        pytest.fail(f"BACKSTOP: {who} resolved or connected off-host: {_pairs(left)}", pytrace=False)
 
 
 def _install_backstop(monkeypatch):
@@ -250,16 +271,20 @@ def _install_backstop(monkeypatch):
     - `socket.socket.sendto`, `sendmsg`: the same for a UDP datagram to an address.
     - `socket.getaddrinfo`: only `localhost`, a loopback literal, None or "" resolve.
 
-    Known limits: subprocesses (pytest children, ffmpeg, manim) are not covered; neither are module- and
-    session-scoped fixtures (they run before `offline`), `gethostbyname` and `getfqdn` (no use in the product), a
-    `from socket import getaddrinfo` held from before the patch (the connect is still refused), and a proxy that
-    is not on this machine (its connect is refused by the address)."""
+    Known limits: subprocesses (pytest children, ffmpeg, manim) are not covered. Nor is anything that happens
+    between tests once the patches are undone, or during a live test (the backstop is off). A refusal that a thread
+    gets in just before that is recorded and fails the NEXT test at setup (named by the nodeid that was running).
+    `_socket.socket` used directly is not patched (the patches are on `socket.socket`). Another loopback listener
+    than the environment's proxy is reachable (S2: a /proc snapshot would be Linux-only). Module- and session-scoped
+    fixtures run before `offline`; `gethostbyname` and `getfqdn` (no use in the product) are not
+    guarded; a `from socket import getaddrinfo` held from before the patch is not either (its connect is still
+    refused)."""
     proxy_ports = _proxy_ports(os.environ)
     for name in _PROXY_VARS:
         monkeypatch.delenv(name, raising=False)
 
     def refuse(kind, target):
-        _REFUSALS.append((kind, target))
+        _REFUSALS.append(Refusal(_CURRENT, kind, target, threading.current_thread() is not threading.main_thread()))
         raise SocketOpened(kind, target)
 
     def check_address(sock, address, kind):
@@ -310,7 +335,7 @@ def expect_socket_refusals():
     try:
         yield seen
     finally:
-        seen.extend(_REFUSALS[start:])
+        seen.extend(_pairs(_REFUSALS[start:]))
         del _REFUSALS[start:]
     assert seen, "the block was expected to be refused a connection, and nothing was"
 
