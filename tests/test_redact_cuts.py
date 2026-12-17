@@ -34,6 +34,7 @@ import pipeline
 import retries
 import run_report
 import thumbnail
+import utils
 from agents import ai_video, image_agent, manim_agent, voice
 from scripts import preflight
 
@@ -98,6 +99,16 @@ def verdict(site: str, texts, key: str, raised: str | None = None, masked: bool 
         pytest.fail(f"{site}: a part of the key was printed ({longest} characters)", pytrace=False)
     if masked is False:
         pytest.fail(f"{site}: the key wholly inside the cut was not masked", pytrace=False)
+
+
+def test_longest_run_counts_a_run_at_either_end_of_the_key():
+    """The counter the verdict relies on: a run that touches the key's first or last character is found (S1)."""
+    key = FAKE_KEYS["GOOGLE_API_KEY"]
+    assert longest_run("x " + key[-RUN:], key) == RUN
+    assert longest_run(key[:RUN] + " x", key) == RUN
+    assert longest_run("x " + key[-RUN:] + key[:3], key) == RUN
+    assert longest_run(key, key) == len(key)
+    assert longest_run("nothing", key) < 3
 
 
 def printed(capsys) -> str:
@@ -282,6 +293,33 @@ def test_the_verdict_fails_on_a_run_a_raise_and_an_unmasked_key():
         assert said in message and longest_run(message, key) < RUN, said
 
 
+def command_failure(keys, monkeypatch, tail: str):
+    """utils.run on a real child process that writes `tail` to stderr and fails. The key reaches the child through an
+    environment variable, never in the `-c` source: the CommandFailed text starts with the command line, where a key
+    in the source would be whole (E2). Returns (the CommandFailed, its type name)."""
+    monkeypatch.setenv("P116_FAKE_KEY", keys["ANTHROPIC_API_KEY"])
+    code = f"import os, sys; sys.stderr.write({tail!r}.replace('KEY', os.environ['P116_FAKE_KEY'])); sys.exit(1)"
+    return guarded(lambda: utils.run([sys.executable, "-c", code]))
+
+
+def test_site_5_a_failed_command_never_carries_part_of_a_key(keys, monkeypatch, capsys):
+    """utils.py `run`: the stderr tail `[-3000:]` goes into the CommandFailed text, which any consumer may read whole
+    (Manim's stderr can hold a key). The key starts 10 characters inside the window, so a cut first leaves them (W1)."""
+    key = keys["ANTHROPIC_API_KEY"]
+    result, raised = command_failure(keys, monkeypatch, "KEY" + "," * 2990)
+    out = printed(capsys)
+    whole = str(result)
+    verdict("failed command", [whole, utils.redact(whole), out], key, raised, expect_raise="CommandFailed")
+
+
+def test_site_5b_a_key_wholly_inside_the_failed_commands_tail_is_masked(keys, monkeypatch, capsys):
+    key = keys["ANTHROPIC_API_KEY"]
+    result, raised = command_failure(keys, monkeypatch, "err KEY" + "," * 50)
+    out = printed(capsys)
+    whole = str(result)
+    verdict("failed command, inside", [whole, out], key, raised, masked="***" in whole, expect_raise="CommandFailed")
+
+
 # --- the sites that were already safe (pinned, rows 6) ------------------------------------------------------------------
 
 def test_voice_errors_never_carry_part_of_a_key(keys, monkeypatch, capsys, tmp_path):
@@ -362,20 +400,23 @@ def test_the_run_report_never_holds_part_of_a_key(keys, tmp_path):
 # A slice of a call to redact(...) is the fix. A false positive takes a per-line `# redact-ok: <reason>`.
 
 ALLOW = re.compile(r"#\s*redact-ok:\s*(\S.*)$")
+MIN_REASON = 8  # characters, with at least one letter: `# redact-ok: .` explains nothing
+
+
+def _allows(comment: str) -> bool:
+    found = ALLOW.search(comment)
+    reason = found.group(1).strip() if found else ""
+    return len(reason) >= MIN_REASON and any(c.isalpha() for c in reason)
 NUMERIC_TYPES = tuple("eEfFgGn%")
 PRECISION = re.compile(r"\.(\d+|\{[^{}]*\})")
 PERCENT_PRECISION = re.compile(r"%(\([^)]*\))?[-#0 +]*(\d+|\*)?\.(\d+|\*)[sra]")
 
 
-def _is_redact(call: ast.AST) -> bool:
-    func = call.func if isinstance(call, ast.Call) else None
-    return (isinstance(func, ast.Name) and func.id == "redact") or (isinstance(func, ast.Attribute) and func.attr == "redact")
-
-
 def _raw_text(value: ast.AST) -> bool:
-    """True for a value that is provider text before redaction: str(...)/repr(...), `.text`, an f-string."""
+    """True for a value that is provider text before redaction: str(...)/repr(...), `.text`, an f-string. A slice of
+    any other call, `redact(...)` included, is not: that is what the fix looks like."""
     if isinstance(value, ast.Call):
-        return not _is_redact(value) and isinstance(value.func, ast.Name) and value.func.id in ("str", "repr")
+        return isinstance(value.func, ast.Name) and value.func.id in ("str", "repr")
     return (isinstance(value, ast.Attribute) and value.attr == "text") or isinstance(value, ast.JoinedStr)
 
 
@@ -429,7 +470,7 @@ def hits(source: str) -> list[tuple[int, str]]:
     found = []
     for node, what in raw_cuts(ast.parse(source)):
         lines = range(node.lineno, (node.end_lineno or node.lineno) + 1)
-        if not any(ALLOW.search(comments.get(n, "")) for n in lines):
+        if not any(_allows(comments.get(n, "")) for n in lines):
             found.append((node.lineno, what))
     return sorted(set(found))
 
@@ -529,6 +570,8 @@ KNOWN_MISSES = {
     ".args": "a = e.args[0][:100]",
     "a method chain": "a = str(e).splitlines()[0][:80]",
     ".stderr": "a = r.stderr[-3000:]",
+    "a sliced call other than str/repr (format_exc)": "a = traceback.format_exc()[-500:]",
+    "a sliced call other than str/repr (dumps)": "a = json.dumps(x)[:100]",
     ".content / bytes": "a = r.content[:100]",
 }
 
@@ -551,7 +594,9 @@ def test_the_rule_knowingly_misses(name):
 def test_a_redact_ok_comment_allows_a_line_only_with_a_reason():
     assert hits("a = str(path)[:40]  # redact-ok: a file name, never provider text") == []
     assert hits("a = str(path)[:40]") == [(1, "a slice of raw text")]
-    for bare in ("# redact-ok:", "# redact-ok:   ", "# redact-ok", "# redact-okay: fine"):
+    assert hits("a = str(path)[:40]  # redact-ok: filename") == [], "eight characters with letters are enough"
+    for bare in ("# redact-ok:", "# redact-ok:   ", "# redact-ok", "# redact-okay: fine", "# redact-ok: .",
+                 "# redact-ok: 12345678", "# redact-ok: short"):
         assert hits(f"a = str(path)[:40]  {bare}") == [(1, "a slice of raw text")], bare
 
 
