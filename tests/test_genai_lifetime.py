@@ -164,6 +164,8 @@ BAD = [
     "from functools import partial\nfrom agents import google_client\nmk = partial(google_client.make, httpx_client=None)\nmk().models",
     "import google.genai.client\ngoogle.genai.Client().models",
     "import agents\nagents.google_client.make().models",
+    "from google.genai import client\nclient.Client(api_key='k').models",
+    "from agents.google_client import make\ndef use():\n    return g().models\ng = f\nf = make",  # chain, out of order
 ]
 GOOD = [
     "from agents import google_client\nc = google_client.make()\nc.models.get(model='m')",
