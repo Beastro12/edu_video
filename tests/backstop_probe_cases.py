@@ -5,12 +5,14 @@ test that goes wrong, which a test cannot see from inside the test it is judging
 1. `test_1`: swallows the SocketOpened it was raised. It passes in its own body, and the backstop fails it at teardown.
 2. `test_2`: leaves a thread that connects off-host after the test's teardown. `test_3` (the next test) must then
    fail at setup and name the leak; `test_4` must pass again, since the leak was taken out of the record.
-3. `test_5`: marked live. It sees the real, unpatched socket functions."""
+3. `test_5`: marked live. It sees the real, unpatched socket functions.
+4. `test_6`: a pilot world whose test swallows a refusal. The world fixture asserts the backstop's record (E4)."""
 import socket
 import threading
 
 import conftest
 import pytest
+from pilot_world import world_fixture  # noqa: F401
 
 
 def test_0_a_clean_test_passes():
@@ -64,3 +66,11 @@ def test_5_a_live_test_sees_the_real_socket_functions():
     assert socket.socket.sendto is real.sendto
     assert socket.socket.sendmsg is real.sendmsg
     assert socket.getaddrinfo is real.getaddrinfo
+
+
+def test_6_a_pilot_world_asserts_the_backstops_record(world):
+    assert world.sockets is conftest._REFUSALS
+    try:
+        socket.create_connection(("example.org", 443), timeout=1)
+    except BaseException:  # noqa: BLE001
+        pass

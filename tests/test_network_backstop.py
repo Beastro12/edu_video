@@ -154,6 +154,16 @@ def test_a_refusal_left_in_the_record_by_a_thread_fails_the_next_test_and_names_
     assert outcome(out, "test_4_passes_again_after_the_leak_was_reported", "PASSED"), out[-2000:]
 
 
+def test_a_pilot_world_fails_its_own_teardown_on_a_refusal():
+    """E4: pilot_world's guard was a patch of its own that nothing ever asserted; now `world.sockets` is the
+    backstop's record and the world fixture asserts it, apart from the backstop's own check."""
+    out = run_cases()
+    assert outcome(out, "test_6_a_pilot_world_asserts_the_backstops_record", "PASSED"), out[-2000:]
+    start = out.index("ERROR at teardown of test_6_a_pilot_world_asserts_the_backstops_record")
+    report = out[start:out.index("= PASSES =") if "= PASSES =" in out[start:] else None]
+    assert "the test opened a network connection" in report and "example.org" in report, report[-2000:]
+
+
 # --- row 5: a live test --------------------------------------------------------------------------------------------
 
 def test_a_live_test_sees_the_real_unpatched_functions():
