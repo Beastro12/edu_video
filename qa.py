@@ -16,7 +16,7 @@ from pathlib import Path
 
 import config
 from assembly import mix_graph, mix_key, xfade_offsets
-from utils import ebur128_summary, is_fresh, load_json, run, video_duration
+from utils import ebur128_summary, install_redacting_excepthook, is_fresh, load_json, run, video_duration
 
 WINDOW_S = 0.1
 
@@ -203,4 +203,5 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    install_redacting_excepthook()  # P1-25 E5: the CLI in the README; an uncaught error prints through redact()
     sys.exit(main(sys.argv))

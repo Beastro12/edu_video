@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -73,12 +75,83 @@ def save_json(path: Path, data) -> None:
 _print_lock = threading.Lock()
 
 
+_KEY_GAP = r"(?:\s|\\[nrt])*"  # P1-25 E7: white space, or a literal backslash-n/r/t (a repr), between a key's characters
+
+
+@functools.lru_cache(maxsize=32)
+def _key_pattern(key: str) -> re.Pattern:
+    return re.compile(_KEY_GAP.join(re.escape(c) for c in key))
+
+
 def redact(text: str) -> str:
-    """`text` with any API key in it replaced by ***: for error text that is logged or saved."""
+    """`text` with any API key in it replaced by ***: for error text that is logged or saved. A key broken by a line
+    wrap (white space, or a literal backslash-n in a repr) is found too (P1-25); a key under 8 characters only by
+    exact text, so a short test value cannot swallow ordinary words."""
     for key in (config.ANTHROPIC_API_KEY, config.ELEVENLABS_API_KEY, config.GOOGLE_API_KEY):
         if key:
             text = text.replace(key, "***")
+            if len(key) >= 8:
+                text = _key_pattern(key).sub("***", text)
     return text
+
+
+def _withheld(exc_type, header: str = "") -> str:
+    """What is written when redacting a traceback itself failed: the exception's type name and nothing else (a hook
+    that raised would make Python print the original traceback, unredacted)."""
+    try:
+        name = exc_type.__name__
+    except BaseException:
+        name = "exception"
+    return f"{header}{name} (traceback withheld: redaction failed)\n"
+
+
+def _write_stderr(text: str) -> None:
+    try:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+    except BaseException:
+        pass
+
+
+def _redacting_excepthook(exc_type, exc_value, exc_tb) -> None:
+    try:
+        text = redact("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
+    except BaseException:
+        text = _withheld(exc_type)
+    _write_stderr(text)
+
+
+def _redacting_threading_hook(args) -> None:
+    try:
+        if args.exc_type is SystemExit:  # as the default: a thread that exits is not an error
+            return
+        name = args.thread.name if args.thread is not None else threading.get_ident()
+        text = redact(f"Exception in thread {name}:\n"
+                      + "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+    except BaseException:
+        text = _withheld(getattr(args, "exc_type", None), "Exception in thread: ")
+    _write_stderr(text)
+
+
+def _redacting_unraisablehook(unraisable) -> None:
+    try:
+        where = unraisable.err_msg or "Exception ignored in"
+        obj = f": {unraisable.object!r}" if unraisable.object is not None else ""
+        text = redact(f"{where}{obj}\n" + "".join(traceback.format_exception(
+            unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback)))
+    except BaseException:
+        text = _withheld(getattr(unraisable, "exc_type", None), "Exception ignored: ")
+    _write_stderr(text)
+
+
+def install_redacting_excepthook() -> None:
+    """For an entry point's `if __name__ == "__main__":` block, before main() (P1-25 E1; never inside main(), which
+    tests run in-process and which would replace pytest's own thread hook): an error nothing caught, in the main
+    thread, in another thread, or ignored where it was raised, prints through redact(). The exit status is
+    untouched. Idempotent."""
+    sys.excepthook = _redacting_excepthook
+    threading.excepthook = _redacting_threading_hook
+    sys.unraisablehook = _redacting_unraisablehook
 
 
 def log(message: str) -> None:

@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 import assembly  # noqa: E402
 import config  # noqa: E402
 
+# P1-25: no redacting excepthook here, on purpose: this dev bench makes no paid call and holds no key in any message.
 D = Path(config.BUILD_DIR) / "bench_stills"
 SCENE_S = 20.0
 REPEATS = 3

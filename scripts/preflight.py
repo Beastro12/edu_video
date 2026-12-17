@@ -30,7 +30,7 @@ import config  # noqa: E402
 import ledger  # noqa: E402
 import recorder  # noqa: E402
 from agents import google_client, image_agent, llm, voice  # noqa: E402
-from utils import duration, log, redact  # noqa: E402
+from utils import duration, install_redacting_excepthook, log, redact  # noqa: E402
 
 HOSTS = ("api.anthropic.com", "api.elevenlabs.io", "generativelanguage.googleapis.com")
 ELEVENLABS = "https://api.elevenlabs.io"
@@ -435,4 +435,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    install_redacting_excepthook()  # P1-25: an uncaught error prints through redact(); here, never inside main() (E1)
     sys.exit(main())

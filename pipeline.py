@@ -32,6 +32,7 @@ from utils import (
     brief_key,
     content_key,
     duration,
+    install_redacting_excepthook,
     kept_brief,
     load_json,
     log,
@@ -1184,11 +1185,12 @@ def main():
             run.qa = qa.run_qa(final)  # writes qa.json next to the film
             qa.print_report(run.qa)
     except (RecordNotSaved, RecordInTheWay, BadRecord) as e:  # (BadRecord: a record turned odd after the early check) the report was written by the block; nothing broader is caught
-        print(e, file=sys.stderr)
+        print(redact(str(e)), file=sys.stderr)  # P1-25 E5: a RecordNotSaved holds an OSError's text
         sys.exit(1)
     if not run.qa["passed"]:  # outside the block: SystemExit would be written up as a stop
         sys.exit(1)
 
 
 if __name__ == "__main__":
+    install_redacting_excepthook()  # P1-25: an uncaught error prints through redact(); here, never inside main() (E1)
     main()
