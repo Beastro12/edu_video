@@ -10,7 +10,6 @@ pattern."""
 import ast
 import base64
 import json
-import socket
 from pathlib import Path
 
 import httpx
@@ -24,21 +23,12 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic picture bytes"
 SCENE = {"id": 1, "concept": "c", "narration": "n", "visual_type": "still", "visual_description": "a dark sky"}
 
 
-class SocketOpened(BaseException):
-    """Not an Exception: no retry loop or fallback may swallow it."""
-
-
 @pytest.fixture
-def own_http_client(monkeypatch):
+def own_http_client(monkeypatch, socket_refusals):
     """The real google-genai SDK with the HTTP client it builds itself, answering with one picture.
     Yields the list of requests that reached the transport. A socket opened anywhere in the test
-    fails it: the fake is below the SDK, so nothing should get that far."""
-    sockets, requests = [], []
-
-    def no_connect(self, address):
-        if self.family in (socket.AF_INET, socket.AF_INET6):
-            sockets.append(address)
-            raise SocketOpened(address)
+    fails it: the fake is below the SDK, so nothing should get that far (the backstop's record, P1-15)."""
+    requests = []
 
     def handle_request(self, request):
         requests.append((request.method, request.url.path))
@@ -46,12 +36,10 @@ def own_http_client(monkeypatch):
             "mimeType": "image/png", "data": base64.b64encode(PNG).decode()}}]}, "finishReason": "STOP"}]}
         return httpx.Response(200, content=json.dumps(body).encode(), headers={"content-type": "application/json"})
 
-    monkeypatch.setattr(socket.socket, "connect", no_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: no_connect(self, address))
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "offline-test")
     yield requests
-    assert sockets == [], "the test opened a network connection"
+    assert socket_refusals == [], "the test opened a network connection"
 
 
 def test_a_still_is_requested_with_the_sdks_own_http_client(real_google, own_http_client, tmp_path):

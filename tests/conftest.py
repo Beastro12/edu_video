@@ -1,11 +1,16 @@
+import ipaddress
 import math
+import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +30,9 @@ _REAL_ANTHROPIC_CREATE = anthropic.resources.messages.Messages.create
 _REAL_ANTHROPIC_RETRIEVE = anthropic.resources.models.Models.retrieve
 _REAL_GENAI_CLIENT = google.genai.Client
 _REAL_REQUESTS = (requests.Session.request, requests.post)
+_REAL_SOCKET = SimpleNamespace(connect=socket.socket.connect, connect_ex=socket.socket.connect_ex,
+                               sendto=socket.socket.sendto, sendmsg=socket.socket.sendmsg,
+                               getaddrinfo=socket.getaddrinfo)
 
 
 PHOTO_CUE_TYPES = ("still", "ai_video")  # a manim description is a diagram, not a photo
@@ -130,7 +138,10 @@ def offline(request, monkeypatch, tmp_path):
     """Every offline test gets its own build dir, so the spend ledger never touches build/,
     and fails loudly if it reaches a paid API it didn't mock."""
     if any(request.node.get_closest_marker(m) for m in ("live", "live_veo", "live_voice")):
+        yield  # the backstop is not installed: a live test is meant to reach the network
         return
+    _check_no_leaked_refusals()
+    _install_backstop(monkeypatch)
     import config
     import ledger
 
@@ -160,29 +171,166 @@ def offline(request, monkeypatch, tmp_path):
     monkeypatch.setattr(anthropic.resources.messages.Messages, "create", blocked)  # any client
     monkeypatch.setattr(anthropic.resources.models.Models, "retrieve", blocked)
     monkeypatch.setattr(google.genai, "Client", blocked)
+    yield
+    _check_no_refusals_left("the test")
 
+
+# --- P1-15: the network backstop ------------------------------------------------------------------------------
 
 class SocketOpened(BaseException):
     """Not an Exception: no retry loop or fallback may swallow it."""
 
 
+_REFUSALS = []  # one list for the process (a thread of the code under test appends to it too): (kind, target)
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+def _is_local_name(host):
+    """A loopback IP literal or `localhost` (str or bytes). A name that is not an IP and not `localhost` is not
+    local: a failed parse is never a pass (E2)."""
+    if isinstance(host, (bytes, bytearray)):
+        host = bytes(host).decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+
+
+def _proxy_ports(environ):
+    """The ports of the loopback proxies the environment names (HTTP(S)_PROXY, ALL_PROXY, either case). The
+    container's own HTTPS_PROXY is one: a request to any public host would only connect to it (E1)."""
+    ports = set()
+    for name in _PROXY_VARS:
+        value = environ.get(name)
+        if not value:
+            continue
+        parsed = urllib.parse.urlsplit(value if "//" in value else "//" + value)
+        try:
+            port = parsed.port or {"https": 443, "socks5": 1080, "socks5h": 1080}.get(parsed.scheme, 80)
+        except ValueError:
+            continue
+        if parsed.hostname and _is_local_name(parsed.hostname):
+            ports.add(port)
+    return ports
+
+
+def _check_no_leaked_refusals():
+    """E7: a refusal in the record at setup came from a thread an earlier test left running. Fail this test and
+    name it; take it out so it does not fail every test after."""
+    if _REFUSALS:
+        leaked = list(_REFUSALS)
+        _REFUSALS.clear()
+        pytest.fail(f"BACKSTOP: a thread of an earlier test resolved or connected off-host: {leaked}", pytrace=False)
+
+
+def _check_no_refusals_left(who):
+    """Row 3: a test fails at teardown if the record is not empty, even when the code under test swallowed the
+    SocketOpened it was raised."""
+    if _REFUSALS:
+        left = list(_REFUSALS)
+        _REFUSALS.clear()
+        pytest.fail(f"BACKSTOP: {who} resolved or connected off-host: {left}", pytrace=False)
+
+
+def _install_backstop(monkeypatch):
+    """P1-15: in an offline test, nothing resolves or sends to a host that is not this machine. Part of `offline`,
+    so it is autouse and a live test is exempt. Each refusal is recorded in `_REFUSALS` and raises SocketOpened;
+    teardown fails the test while the record is not empty. A test that expects a refusal takes it out with
+    `expect_socket_refusals()`, it never switches the guard off.
+
+    - `socket.socket.connect`, `connect_ex`: only a loopback IP literal or `localhost` (and AF_UNIX) pass, never a
+      host name that is not `localhost`. The configured proxy's loopback port is refused too (E1): the container
+      sets HTTPS_PROXY to a loopback address, a client that goes through it reaches the public net. The proxy
+      variables are removed for the test.
+    - `socket.socket.sendto`, `sendmsg`: the same for a UDP datagram to an address.
+    - `socket.getaddrinfo`: only `localhost`, a loopback literal, None or "" resolve.
+
+    Known limits: subprocesses (pytest children, ffmpeg, manim) are not covered; neither are module- and
+    session-scoped fixtures (they run before `offline`), `gethostbyname` and `getfqdn` (no use in the product), a
+    `from socket import getaddrinfo` held from before the patch (the connect is still refused), and a proxy that
+    is not on this machine (its connect is refused by the address)."""
+    proxy_ports = _proxy_ports(os.environ)
+    for name in _PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+    def refuse(kind, target):
+        _REFUSALS.append((kind, target))
+        raise SocketOpened(kind, target)
+
+    def check_address(sock, address, kind):
+        if sock.family not in (socket.AF_INET, socket.AF_INET6) or not isinstance(address, tuple) or not address:
+            return  # AF_UNIX; or no address a real call would take (it raises its own TypeError)
+        if not _is_local_name(address[0]):
+            refuse(kind, address)
+        if len(address) > 1 and address[1] in proxy_ports and kind in ("connect", "connect_ex"):
+            refuse(kind, address)
+
+    def connect(self, address):
+        check_address(self, address, "connect")
+        return _REAL_SOCKET.connect(self, address)
+
+    def connect_ex(self, address):
+        check_address(self, address, "connect_ex")
+        return _REAL_SOCKET.connect_ex(self, address)
+
+    def sendto(self, data, *rest):
+        if rest:
+            check_address(self, rest[-1], "sendto")
+        return _REAL_SOCKET.sendto(self, data, *rest)
+
+    def sendmsg(self, buffers, *rest, **kwargs):
+        address = kwargs.get("address", rest[2] if len(rest) > 2 else None)
+        if address is not None:
+            check_address(self, address, "sendmsg")
+        return _REAL_SOCKET.sendmsg(self, buffers, *rest, **kwargs)
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host is not None and host != "" and host != b"" and not _is_local_name(host):
+            refuse("getaddrinfo", host)
+        return _REAL_SOCKET.getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", sendto)
+    monkeypatch.setattr(socket.socket, "sendmsg", sendmsg)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+@contextmanager
+def expect_socket_refusals():
+    """For a test about the backstop (or a guard) itself: takes out of the record the refusals raised inside the
+    block, and no others, and fails if there was none. Yields the list they are put in when the block ends."""
+    start = len(_REFUSALS)
+    seen = []
+    try:
+        yield seen
+    finally:
+        seen.extend(_REFUSALS[start:])
+        del _REFUSALS[start:]
+    assert seen, "the block was expected to be refused a connection, and nothing was"
+
+
 @pytest.fixture
-def no_network(monkeypatch):
+def socket_refusals(offline, request):
+    """The backstop's record of refused connects and lookups, for a test that fakes an HTTP stack below its SDK
+    (what `no_network`, `ctl.sockets` and `world.sockets` hold). Assert it is empty; the backstop does at teardown."""
+    if any(request.node.get_closest_marker(m) for m in ("live", "live_veo", "live_voice")):
+        pytest.fail("a live test has no network backstop to read")
+    return _REFUSALS
+
+
+@pytest.fixture
+def no_network(socket_refusals):
     """For tests that fake an HTTP stack below its SDK (tests/netfakes.py): a socket opened anywhere, even
-    inside code that swallows errors, fails the test (D30)."""
-    import socket
-
-    opened = []
-
-    def no_connect(self, address):
-        if self.family in (socket.AF_INET, socket.AF_INET6):
-            opened.append(address)
-            raise SocketOpened(address)
-
-    monkeypatch.setattr(socket.socket, "connect", no_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: no_connect(self, address))
-    yield opened
-    assert opened == [], "the test opened a network connection"
+    inside code that swallows errors, fails the test (D30). Since P1-15 the guard is the autouse backstop in
+    `offline`; this yields its record and asserts it stays empty."""
+    yield socket_refusals
+    assert socket_refusals == [], "the test opened a network connection"
 
 
 @pytest.fixture

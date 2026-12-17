@@ -4,7 +4,6 @@ assert which calls reach each one (the offline guard in conftest blocks any that
 import json
 import re
 import shutil
-import socket
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -640,22 +639,13 @@ def test_the_offline_guard_blocks_models_retrieve():
         client.models.retrieve("claude-sonnet-5")
 
 
-class SocketOpened(BaseException):
-    """Not an Exception: no retry loop or fallback may swallow it."""
-
-
 @pytest.fixture
-def sdk_transport(monkeypatch):
+def sdk_transport(monkeypatch, socket_refusals):
     """The real google-genai SDK building its OWN httpx client (so Client.close() really closes it, P0-8),
     with the fake below it, at httpx.HTTPTransport.handle_request. Yields a control: `.seen` is the
     requests that reached the transport, `.missing` the model names that answer 404, `.status` an
-    override for every answer. A socket opened anywhere in the test fails it."""
-    ctl = SimpleNamespace(seen=[], missing=set(), status=None, sockets=[])
-
-    def no_connect(self, address):
-        if self.family in (socket.AF_INET, socket.AF_INET6):
-            ctl.sockets.append(address)
-            raise SocketOpened(address)
+    override for every answer. A socket opened anywhere in the test fails it (the backstop's record, P1-15)."""
+    ctl = SimpleNamespace(seen=[], missing=set(), status=None, sockets=socket_refusals)
 
     def handle_request(self, request):
         name = request.url.path.rsplit("/", 1)[-1]
@@ -665,8 +655,6 @@ def sdk_transport(monkeypatch):
             if status == 200 else {"error": {"code": status, "message": f"models/{name} is unavailable", "status": "X"}}
         return httpx.Response(status, content=json.dumps(body).encode(), headers={"content-type": "application/json"})
 
-    monkeypatch.setattr(socket.socket, "connect", no_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: no_connect(self, address))
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "offline-test")
     yield ctl
