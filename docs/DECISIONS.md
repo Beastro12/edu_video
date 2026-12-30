@@ -801,6 +801,21 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
     covered by leak tests per site, run with fake keys.
   - Remaining gaps, none reachable today, are BACKLOG P1-25.
 
+- **P1-25 note (2026-12-30): no key on stderr from an uncaught error.**
+  - Every entry point (pipeline.py, qa.py, scripts/preflight.py, scripts/make_pilot.py) calls
+    `utils.install_redacting_excepthook()` in its `__main__` block, never inside `main()`. Tests run
+    `main()` in-process, and pytest owns `threading.excepthook`.
+  - It sets `sys.excepthook`, `threading.excepthook` and `sys.unraisablehook`. Each one formats, redacts
+    and writes, and never raises: if redaction fails, it writes only the exception's type name.
+  - Exit statuses are unchanged: 1; SIGINT; 130 inside make_pilot's try.
+  - `redact` also masks a key of 8 or more characters broken by white space or a literal `\n`, `\r` or
+    `\t`: `(?:\s|\\[nrt])*` between its characters, applied after the exact replace.
+  - Known misses, none reachable today:
+    - a double-escaped `\\n`, quote-wrapped reprs, ANSI codes;
+    - `warnings`, logging's lastResort handler and `SystemExit("text")` (BACKLOG P1-26);
+    - errors raised at import time.
+  - scripts/bench_stills.py is left out on purpose: it is a dev bench that makes no paid calls.
+
 **D32 — The master is one constant gain, read first (P2-8, P2-9; 2026-11-21).**
 - **Reading.** The pre-master mix is read with `METER` (`ebur128=peak=true`). That is the same
   graph QA renders with `master=False`.

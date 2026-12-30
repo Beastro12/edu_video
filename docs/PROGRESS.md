@@ -1444,3 +1444,30 @@ DIVERGED — none from the binding specs. A /proc snapshot of other loopback lis
 Linux-only), and it is listed as a known limit.
 
 NEXT — P1-25 (in review), then the larger items: P3-11, P3-12, P1-19.
+
+## 2026-12-30 P1-25 accepted: no key on stderr from an uncaught error; redact survives wrapped keys
+- Every entry point installs a redacting `sys.excepthook`, `threading.excepthook` and `sys.unraisablehook`
+  in its `__main__` block: pipeline.py, qa.py, scripts/preflight.py and scripts/make_pilot.py. The hooks
+  never raise, and exit statuses are unchanged.
+- On base, an uncaught error, a thread error, an unraisable exception or a KeyboardInterrupt in any entry
+  point printed all three fake keys whole. Now each prints `***`.
+- `redact` also masks keys broken by white space or a literal `\n`, `\r` or `\t`.
+- pipeline's and make_pilot's catch-and-print paths go through `redact`.
+- Merged as one commit, b823b78: the total diff of wip/p1-25 (b035486, b3b4b44) against its base a878fe1.
+- Spec: docs/specs/P1-25.md, with design check E1–E7.
+- DECISIONS: a P1-25 note at the end of D31.
+- BACKLOG: P1-25 ticked; P1-26 holds the review's leftovers (warnings, logging's lastResort handler,
+  `SystemExit("text")`, and an unpinned repr).
+
+CHECKED:
+- **Review a7892: ACCEPT.** It probed hostile cases: a recursive `__str__`, a redact that fails, a closed
+  stderr, a 20 MB traceback. Exit codes were exact. It found no false positive over hashes, UUIDs or
+  key-like prose, and no straddle leak at any split. 15 own mutations.
+- **Implementer:** every mutation killed.
+- **`make check`:** 1754 passed on wip/p1-25; 1780 passed, 10 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs.
+
+NEXT — P1-26 (small), then the larger items: P3-11, P3-12, P1-19.

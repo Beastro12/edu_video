@@ -401,7 +401,7 @@ it); batch mode waits for one verified live film.
     FIFO there hangs. This predates P1-23.
   - Accept: two tests, each failing on its mutant; the two wordings; `find_source` uses
     `read_regular_text`.
-- [ ] P1-25 — Redaction's remaining gaps (P1-16 design check E8, 2026-12-16; none reachable today)
+- [x] P1-25 — Redaction's remaining gaps (P1-16 design check E8, 2026-12-16; none reachable today)
   - An exception that escapes `main()` prints Python's default traceback, unredacted. Add a top-level
     handler that redacts the traceback text, and keep the exit code.
   - `redact` is an exact replace, so a key split by a newline or whitespace is missed. Also redact a
@@ -409,6 +409,18 @@ it); batch mode waits for one verified live film.
   - httpx masks only `authorization`; the `x-goog-api-key`, `x-api-key` and `xi-api-key` header reprs are
     not masked, if one is ever logged.
   - Accept: one test per item, with a fake key set; no output carries an 8-character run of it.
+- [ ] P1-26 — P1-25 review's leftovers (a7892, 2026-12-30; none reachable today)
+  - Three stderr paths still bypass redaction (W1):
+    - `warnings.showwarning`;
+    - logging's lastResort handler;
+    - `SystemExit("text")`, which the interpreter prints itself.
+
+    No product code uses warnings, logging or a SystemExit with key text. The fix: route
+    `warnings.showwarning` through `redact`, and give `logging.lastResort` a redacting formatter, both in
+    `install_redacting_excepthook`. Keep the convention of no message on exit.
+  - S2: the unraisable hook's `object` repr is unpinned. Mutant M7 survived. Add a case where `redact`
+    works and the object's repr holds a key: expect `***` and a leak count of 0.
+  - Accept: one test per path, run with fake keys, each failing on its mutant.
 - [x] P2-3 — Structured run log and a `run_report.md` per video (costs, timings, QA,
   fallbacks used).
   Accept (2026-10-14): every run past argument parsing writes `build/<slug>/run_report.md`,
