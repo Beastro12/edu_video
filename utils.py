@@ -1,6 +1,7 @@
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import threading
 import traceback
+import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -144,14 +146,49 @@ def _redacting_unraisablehook(unraisable) -> None:
     _write_stderr(text)
 
 
+def _redacting_showwarning(message, category, filename, lineno, file=None, line=None) -> None:
+    """`warnings.showwarning`, redacted (P1-26): written to `file` if one is given, else to stderr, and to nowhere if
+    that is None. Never raises: a write error is swallowed, as the default swallows OSError."""
+    try:
+        text = redact(warnings.formatwarning(message, category, filename, lineno, line))
+    except BaseException:
+        text = _withheld(category, "warning: ")
+    try:
+        out = file if file is not None else sys.stderr
+        if out is not None:
+            out.write(text)
+    except Exception:
+        pass
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Formats a log record, then redacts it; if formatting fails (a record whose arguments do not fit its message,
+    an object whose __str__ raises) it returns a fixed line, never the arguments (P1-26 E1)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        try:
+            return redact(super().format(record))
+        except BaseException:
+            return "log record withheld: formatting or redaction failed"
+
+
+_LAST_RESORT_FORMATTER = _RedactingFormatter()
+
+
 def install_redacting_excepthook() -> None:
     """For an entry point's `if __name__ == "__main__":` block, before main() (P1-25 E1; never inside main(), which
     tests run in-process and which would replace pytest's own thread hook): an error nothing caught, in the main
     thread, in another thread, or ignored where it was raised, prints through redact(). The exit status is
-    untouched. Idempotent."""
+    untouched. Also (P1-26): a warning, and a log record that reaches logging's last-resort handler (no handler is
+    configured), print through redact(); `logging.raiseExceptions` is turned off because Handler.handleError prints a
+    failed record's arguments unredacted. Idempotent."""
     sys.excepthook = _redacting_excepthook
     threading.excepthook = _redacting_threading_hook
     sys.unraisablehook = _redacting_unraisablehook
+    warnings.showwarning = _redacting_showwarning
+    if logging.lastResort is not None:
+        logging.lastResort.setFormatter(_LAST_RESORT_FORMATTER)
+    logging.raiseExceptions = False
 
 
 def log(message: str) -> None:
