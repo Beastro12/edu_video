@@ -12,7 +12,6 @@ import json
 import os
 import select
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -141,12 +140,6 @@ class World:
             return httpx.Response(200, content=json.dumps({"candidates": [{"content": {"role": "model", "parts": [
                 {"inlineData": {"mimeType": "image/png", "data": png}}]}, "finishReason": "STOP"}]}))
 
-        def no_connect(sock, address):
-            world.sockets.append(address)
-            raise OSError("the test opened a network connection")
-
-        mp.setattr(socket.socket, "connect", no_connect)
-        mp.setattr(socket.socket, "connect_ex", lambda sock, address: no_connect(sock, address))
         client = httpx.Client(transport=httpx.MockTransport(image_handler))
         mp.setattr(google_client, "make", functools.partial(google_client.make, httpx_client=client))
         mp.setattr(config, "GOOGLE_API_KEY", "offline-test")
@@ -239,13 +232,15 @@ class World:
 
 
 @pytest.fixture(name="world")
-def world_fixture(monkeypatch, tmp_path, media, small, real_google):
+def world_fixture(monkeypatch, tmp_path, media, small, real_google, socket_refusals):
     monkeypatch.setattr(make_pilot, "TOPICS", tmp_path / "topics")
     world = World(monkeypatch, tmp_path, media)
+    world.sockets = socket_refusals  # the backstop's record (P1-15, E4): asserted at teardown
     try:
         yield world
     finally:
         world.release_all()
+    assert world.sockets == [], "the test opened a network connection"
 
 
 def tree(root: Path) -> dict[str, bytes | None]:

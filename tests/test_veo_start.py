@@ -9,7 +9,6 @@ Every test here drives the REAL SDK with its OWN httpx client (D30), faked below
 `:predictLongRunning` path."""
 import json
 import signal
-import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -34,26 +33,17 @@ OPERATION = {"name": "models/veo/operations/op1", "done": True, "response": {"ge
 PENDING = {"name": "models/veo/operations/op1", "done": False}
 
 
-class SocketOpened(BaseException):
-    """Not an Exception: no retry loop or fallback may swallow it."""
-
-
 def refusal(status, headers=None):
     return httpx.Response(status, json={"error": {"code": status, "message": "x", "status": "X"}}, headers=headers or {})
 
 
 @pytest.fixture
-def veo(monkeypatch, tmp_path):
+def veo(monkeypatch, tmp_path, socket_refusals):
     """Control of the fake Google: `.starts` is a list of what each start POST answers (a status, an
     exception to raise, or an httpx.Response; 200 starts a job), `.polls` the same for operations.get
     (default: the finished job), `.posts` / `.gets` count what reached the transport, `.sleeps` what was waited."""
-    ctl = SimpleNamespace(starts=[], polls=[], downloads_fail=[], posts=0, gets=0, downloads=0, sleeps=[], sockets=[],
-                          on_post=None)
-
-    def no_connect(self, address):
-        if self.family in (socket.AF_INET, socket.AF_INET6):
-            ctl.sockets.append(address)
-            raise SocketOpened(address)
+    ctl = SimpleNamespace(starts=[], polls=[], downloads_fail=[], posts=0, gets=0, downloads=0, sleeps=[],
+                          sockets=socket_refusals, on_post=None)
 
     def handle_request(self, request):
         url = str(request.url)
@@ -89,8 +79,6 @@ def veo(monkeypatch, tmp_path):
     def sleep(seconds):
         ctl.sleeps.append(seconds)
 
-    monkeypatch.setattr(socket.socket, "connect", no_connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: no_connect(self, address))
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
     monkeypatch.setattr(time, "sleep", sleep)  # the 10 s poll, our backoff and tenacity's
     monkeypatch.setattr(config, "GOOGLE_API_KEY", "offline-test")
