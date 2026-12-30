@@ -1010,3 +1010,43 @@ fallback; two deliberate exceptions to D10 and D16 (P2-2; 2026-10-14).**
   - a hook in pipeline;
   - the margin's sign taken from its rounded value;
   - an estimate failure as the run's own error (D26).
+
+**D37 — Offline tests run under a socket backstop; the genai scanner follows imports and aliases (P1-15,
+P1-18; 2026-12-30).**
+- **Where it lives.** The autouse `offline` fixture (tests/conftest.py) patches these for every offline
+  test; live-marked tests are exempt:
+  - `socket.socket.connect`, `connect_ex`, `sendto` and `sendmsg`;
+  - `socket.getaddrinfo`.
+
+  Only a loopback IP literal, `localhost` or AF_UNIX passes. A name is never let through because it failed
+  to parse.
+- **The proxy.** This container's `HTTPS_PROXY` is a loopback address, so "loopback is fine" alone would
+  let real requests out. The loopback ports of the configured proxies (`HTTP(S)_PROXY`, `ALL_PROXY`, either
+  case) are refused on any loopback address, and the variables are removed for the test (socks defaults
+  to port 1080).
+- **One record.** Every refusal raises `SocketOpened` (a BaseException) and goes into one record of
+  `(nodeid, kind, target, in_thread)`.
+  - Teardown fails the test while the record is non-empty, so a swallowed refusal still fails.
+  - A refusal left by a thread fails the next test at setup, names the test that was running, and is then
+    cleared.
+  - A refusal from a thread other than the main one is worded "<test>, or a thread an earlier test left
+    running".
+- **The guards share it.** `no_network`, `ctl.sockets` and `world.sockets` are this record. A test takes
+  its expected refusals out with `expect_socket_refusals()`, never by switching the guard off.
+- **Known limits:**
+  - subprocesses;
+  - module- and session-scoped fixtures, which run before `offline`;
+  - the gap between tests once the patches are undone, and live tests;
+  - `gethostbyname`, `getfqdn` and `_socket.socket` used directly;
+  - loopback services other than the env proxy.
+- **The scanner.** It finds the factory by import, at any relative level and through
+  `google.genai.client`. It follows simple-name aliases, module aliases and `functools.partial`, and it
+  flags `getattr(<factory call>, …)`.
+  - An over-match is a false alarm, never a miss.
+  - Its documented misses: a dict of factories, `attrgetter`, annotated, lambda and tuple aliases, a
+    class attribute, `importlib`.
+- **Not chosen:**
+  - matching the proxy by host and port;
+  - a guard that disables itself;
+  - a /proc snapshot of every loopback listener (Linux-only; Pietro runs macOS);
+  - scanning tests/ (four inline uses there are harmless with the fakes below the SDK).

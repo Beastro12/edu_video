@@ -331,7 +331,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
   - the writer's visuals prompt names the two lists' intent;
   - the critic flags a description that uses either list;
   - `--estimate` lists such scenes before anything is bought.
-- [ ] P1-15 — A socket-level backstop for offline tests (P3-6 review)
+- [x] P1-15 — A socket-level backstop for offline tests (P3-6 review)
   The conftest guard blocks known SDK entry points; a new path could still open a socket.
   Accept:
   - an autouse fixture refuses `socket.connect` to any non-loopback address in offline tests,
@@ -350,7 +350,7 @@ the remaining P1/P2 tasks; then P1-11, P2-3, P2-7, P2-6, P2-2, P2-4 in that orde
 - [x] P1-17 — Test-order leak: test_qa's `healthy` fixture sets `assembly.W`/`H` directly (P2-8)
   `test_assembly.py::test_scene_format_is_normalised` fails when test_qa.py runs first in the
   same process. Accept: the fixture uses monkeypatch, and a test runs the pair in both orders.
-- [ ] P1-18 — Widen the genai AST guard (P0-8 review W1)
+- [x] P1-18 — Widen the genai AST guard (P0-8 review W1)
   The guard misses forms that do break: `from . import google_client`, an alias of the factory
   (`f = google_client.make`), `getattr(make(), "models")`, `google.genai.client.Client`. None
   is in the code today. Accept: each is added to the self-test's flagged list, and the scanner

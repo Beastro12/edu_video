@@ -1416,3 +1416,31 @@ ASSUMED — none.
 DIVERGED — none from the binding specs.
 
 NEXT — P1-15 (a socket backstop for offline tests) and P1-18 (widen the genai guard), then P1-25.
+
+## 2026-12-30 P1-15 and P1-18 accepted: an autouse network backstop; a wider genai scanner (D37)
+- Every offline test now refuses any connect, UDP send or name lookup off-host. The loopback port of the
+  configured proxy is refused too: this container's proxy is a loopback address, so "loopback is fine"
+  alone would have let requests out. A swallowed refusal still fails the test at teardown.
+- The four hand-copied socket guards share the record.
+- The genai inline-Client scanner follows relative imports, aliases, `functools.partial`, `getattr` and the
+  `google.genai.client` spellings.
+- Merged as one commit, af2f956: the total diff of wip/p1-15 (5958d26, a56fb72, bf09ce4, bf8536f, 21d0e40)
+  against its base 01b8151.
+- Specs: docs/specs/P1-15_P1-18.md (E1–E11) and P1-15_fix1.md (E1–E6).
+- DECISIONS: D37. BACKLOG: P1-15 and P1-18 ticked.
+
+CHECKED:
+- **Design check a9208.** A prototype of the backstop ran over the whole suite and caught no existing test.
+  It found the proxy hole by probe.
+- **Review a7aae.** It tried every route off-host in this container: the proxy as 127.0.0.1, 127.0.0.2 and
+  localhost, socks, and NO_PROXY hosts going direct. All were refused. It found one Critical in the
+  scanner, now fixed.
+- **Fix round.** I read the scanner change. 7 mutations killed.
+- **`make check`:** 1728 passed on wip/p1-15; 1728 passed, 10 skipped on auto/dev.
+
+ASSUMED — none.
+
+DIVERGED — none from the binding specs. A /proc snapshot of other loopback listeners is not built (it is
+Linux-only), and it is listed as a known limit.
+
+NEXT — P1-25 (in review), then the larger items: P3-11, P3-12, P1-19.
