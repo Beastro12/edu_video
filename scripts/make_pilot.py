@@ -33,7 +33,16 @@ import config  # noqa: E402
 import pipeline  # noqa: E402
 import run_report  # noqa: E402
 from agents import image_agent  # noqa: E402
-from utils import NotARegularFile, brief_key, kept_brief, load_json, read_regular_text, slugify  # noqa: E402
+from utils import (  # noqa: E402
+    NotARegularFile,
+    brief_key,
+    install_redacting_excepthook,
+    kept_brief,
+    load_json,
+    read_regular_text,
+    redact,
+    slugify,
+)
 
 TOPICS = ROOT / "topics"  # the reviewed scripts; module-level so a test can point it elsewhere
 PARTIAL = ".partial-"     # the name of a file being made (utils.atomic_output uses it too)
@@ -810,17 +819,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return copy(args.pilot, args.film, args.src)
     except Refusal as e:
-        print(f"make_pilot.py: {e}", file=sys.stderr)
+        print(f"make_pilot.py: {redact(str(e))}", file=sys.stderr)  # P1-25 E5: through redact, like every other message
         return 2
     except KeyboardInterrupt:
         print("make_pilot.py: interrupted; no file is half-written; run the same command again to finish",
               file=sys.stderr)
         return 130
     except OSError as e:
-        print(f"make_pilot.py: stopped by {type(e).__name__}: {e}. Every file already made is whole; fix this and "
-              "run the same command again", file=sys.stderr)
+        print(f"make_pilot.py: stopped by {type(e).__name__}: {redact(str(e))}. Every file already made is whole; fix "
+              "this and run the same command again", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
+    install_redacting_excepthook()  # P1-25: an uncaught error prints through redact(); here, never inside main() (E1)
     sys.exit(main())
