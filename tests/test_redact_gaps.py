@@ -13,6 +13,7 @@ script. Rules (hard rule; the P1-16 patterns): FAKE keys only, never `.env`; the
 check and the verdict is a COUNT of 8-character runs of the keys, computed outside any `assert`, so a failure never
 echoes a key; each test also asserts `***` is present (redaction ran), not just that the key is absent."""
 import ast
+import logging
 import os
 import signal
 import subprocess
@@ -20,6 +21,7 @@ import sys
 import textwrap
 import threading
 import time
+import warnings
 from pathlib import Path
 
 import httpx
@@ -174,10 +176,13 @@ def test_row10_redact_cost_on_one_megabyte_and_three_keys(fake_keys, capsys):
 
 @pytest.fixture
 def hooks(monkeypatch):
-    """The three hooks pytest has, restored after the test."""
+    """Everything the install sets (P1-25's three hooks, P1-26's warnings and logging), restored after the test."""
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
+    monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
+    monkeypatch.setattr(logging, "raiseExceptions", logging.raiseExceptions)
+    monkeypatch.setattr(logging.lastResort, "formatter", logging.lastResort.formatter)
 
 
 def test_install_sets_all_three_hooks_and_is_idempotent(hooks):
